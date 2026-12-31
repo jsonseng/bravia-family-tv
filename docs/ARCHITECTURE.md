@@ -1,0 +1,38 @@
+# Architecture and recovery
+
+[English guide](../README.md) · [中文指南](../README.zh-CN.md) · [Package audit](PACKAGE_AUDIT_GUIDE.md)
+
+## Following a remote key
+
+`MainActivity` handles HOME and Leanback launches. Its Compose navigation stack owns the current hub, detail page, player and Settings. D-pad focus moves from the three home cards to the poster row and onward to Settings. Holding OK for three seconds unlocks Settings. The opening release is consumed so it cannot activate the first action accidentally.
+
+`RemoteShortcutAccessibilityService` filters configured color keys and their matching releases. It does not retrieve window contents. Unmapped keys, HOME, Back, volume and the D-pad remain available to Android. Firmware may consume a key before the service sees it.
+
+`HdmiInputSwitcher` enumerates live top-level HDMI passthrough inputs via [TvInputManager](https://developer.android.com/reference/android/media/tv/TvInputManager). An explicit selection must still be present. Automatic selection looks for a port number in HDMI labels or the descriptive ID suffix. A unique Sony external input breaks ties. Hardware handles are opaque. Use the console to choose the input if labels are unavailable or ambiguous.
+
+The preferred launch uses a passthrough channel URI. A configured Sony local control key enables a loopback JSON-RPC fallback if the launch fails. The configured physical port must match the chosen input. Cold boot and optional standby wake are separate events. HOME cancels a pending switch. Launch restrictions and CEC behavior vary by firmware.
+
+## From a cloud folder to a frame
+
+1. The TV manages Quark QR authorization, polls until completion or timeout and verifies access. Closing Settings cancels the session. The mobile page only needs to read the current state.
+2. The sync repository walks configured roots. A successful scan replaces the Room file index transactionally. History and opera overrides use separate tables. Episode parsing, title cleanup and grouping run off the UI thread. Optional TMDB enrichment applies to cinema.
+3. Media3 requests a fresh direct URL, or an HLS transcode for older formats. The Quark client updates matching cookies and restricts them to trusted hosts. On HTTP 401, 403 or 410 the player can refresh a stream twice, retaining position. Matching SRT, ASS and VTT siblings can accompany a video.
+4. The player saves positions in milliseconds during playback and on pause or exit. Large files stream directly to the device. Coil downsamples images, and a separate client strips authorization and cookies from public artwork requests. The home shelf uses a six-hour recommendations cache and local fallback artwork.
+
+## Settings and network boundary
+
+The TV starts NanoHTTPD on its private IPv4 interface, port 8765, while Settings is resumed. Pausing, leaving Settings or changing the interface ends that listener. The QR contains a fresh session value in a URL fragment. The browser removes the fragment from history and sends the value as an API header. The server checks the Host, the pairing value and the origin on writes. Each value is valid for the lifetime of that Settings session and may authorize multiple requests.
+
+HTTP has no transport encryption. Keep pairing codes private and use a trusted LAN. Android Keystore holds the key that protects stored secrets. Catalog metadata, local preferences, exported history and ADB inspection files require separate protection. Never attach them to public issues. The public build contains no account or API keys.
+
+The debug source set provides three paired test endpoints for synthetic upload, status and cleanup. Only predefined fixture names and bound test roots are accepted. Cleanup checks a TV-issued receipt against a fresh listing and addresses one file ID at a time. The release variant has no implementation of these endpoints. Use the release APK on a family TV.
+
+## Deployment invariants
+
+- Every script requires an explicit TV IPv4 address. Inspection scopes ADB to the selected serial. A snapshot records the model, firmware, current HOME, input and package inventories and a digest of the Android ID. Keep these files local.
+- `01_inspect_and_backup.sh --approve` pins an already reviewed, complete snapshot under the target's private backup directory. Approval changes only the local baseline file. No script silently replaces it. Every apply run takes another snapshot and checks identity, firmware, manufacturer and owner profile.
+- Setup is for a fresh install. It records HOME and both accessibility values, writes the active pointer before installation and records attempted steps. Installation leaves the stock launcher available. The package allowlist is empty.
+- Rollback uses the active pointer and package journals, verifies preconditions and restores the original HOME and secure values, including absent settings. It retains application data by default. Resume an interrupted rollback only after checking the journal against the device.
+- If the TV moves to another address, first identify the physical device and preserve a separate copy of the original backup directory. If firmware or settings changed, compare a new read-only snapshot with the journal. Never bypass the checks or edit a fingerprint to make a restore run.
+
+The routine procedure and commands are in the [setup guide](../README.md#set-up-a-tv-you-own).

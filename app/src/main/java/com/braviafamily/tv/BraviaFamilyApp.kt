@@ -1,0 +1,89 @@
+package com.braviafamily.tv
+
+import android.app.Application
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.StatFs
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.room.Room
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.memory.MemoryCache
+import com.braviafamily.tv.data.repository.Trending
+import com.braviafamily.tv.data.repository.publicImageRequest
+import okhttp3.CookieJar
+import okhttp3.OkHttpClient
+import com.braviafamily.tv.data.db.*
+import com.braviafamily.tv.data.prefs.SettingsStore
+import com.braviafamily.tv.data.quark.*
+import com.braviafamily.tv.data.repository.MediaSyncRepository
+import com.braviafamily.tv.hdmi.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import java.net.Inet4Address
+
+class BraviaFamilyApp : Application(), ImageLoaderFactory {
+    val trending by lazy { Trending(this, scope) }
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache { MemoryCache.Builder(this).maxSizeBytes(16 * 1024 * 1024).build() }
+        .okHttpClient {
+            OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES)
+                .addNetworkInterceptor { chain -> chain.proceed(chain.request().publicImageRequest()) }
+                .build()
+        }.build()
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val settings by lazy { SettingsStore(this) }
+    val hdmi by lazy { HdmiInputSwitcher(this) }
+    private val db by lazy { Room.databaseBuilder(this, FamilyDatabase::class.java, "family.db").build().library() }
+    val api by lazy {
+        QuarkApiClient(QuarkCookieStore(settings.secret("quark")) { settings.store("quark", it) })
+    }
+    val repo by lazy { MediaSyncRepository(db, settings, api, scope) }
+    private val saves = Channel<Watch>(Channel.UNLIMITED)
+    var homePressed = false
+
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(this, BootAndWakeReceiver(), IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        scope.launch(Dispatchers.IO) {
+            for (item in saves) db.save(item)
+        }
+        scope.launch(Dispatchers.IO) {
+            if (api.cookies.value.isNotEmpty()) runCatching { api.member() }
+        }
+    }
+
+    fun save(item: Watch) { saves.trySend(item) }
+
+    private val network get() = getSystemService(ConnectivityManager::class.java)
+    fun ip(): String? = network.getLinkProperties(network.activeNetwork)?.linkAddresses
+        ?.map { it.address }?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+
+    fun networkLabel(): String {
+        val n = network.getNetworkCapabilities(network.activeNetwork) ?: return "离线"
+        return if (n.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "Wi-Fi" else "网络在线"
+    }
+
+    fun shortcuts(): Boolean = Settings.Secure.getString(contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':').any {
+        it.startsWith(packageName + "/") && it.endsWith("RemoteShortcutAccessibilityService")
+    }
+
+    fun diagnostics(): Map<String, Any> {
+        val config = settings.current.value
+        val selected = HdmiPolicy.select(hdmi.inputs(), config.hdmi, config.port)
+        return linkedMapOf("型号" to Build.MODEL, "Android" to Build.VERSION.RELEASE,
+            "ABI" to Build.SUPPORTED_ABIS.joinToString(), "IP" to (ip() ?: "无私网连接"),
+            "剩余空间" to (StatFs(filesDir.path).availableBytes / 1048576).toString() + " MB",
+            "彩键服务" to if (shortcuts()) "已开启" else "未开启",
+            "HDMI" to (selected?.id ?: "待确认"), "片单" to repo.syncStatus.value)
+    }
+}

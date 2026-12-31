@@ -1,0 +1,39 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+local.properties
+signing.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# macOS
+.DS_Store
+
+# Live TV Backups & Local Secrets
+backups/
+*.cookie
+*.secret
+.env
+.env.*
+*.pem
+*.p12
+*.log
+*.hprof
+screenshots/
+docs/DEVICE_PROFILE.md
+docs/PHASE*_REPORT.md
+docs/PREINSTALLED_PACKAGES_AUDIT.md
+docs/OPEN_SOURCE_CHECKLIST.md
+docs/DESIGN_SPEC.md
+docs/ARCHITECTURE_REVIEW.md
+docs/APPLE_TV_UI_SPEC.md

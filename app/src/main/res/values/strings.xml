@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">客厅影院</string>
+    <string name="service_name">客厅影院 · 彩键快捷方式</string>
+    <string name="service_info">仅响应遥控器红绿黄蓝彩键，用于快速打开电视和片单。</string>
+    <style name="Family" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">#0A0E16</item>
+        <item name="android:colorAccent">#2EBD85</item>
+    </style>
+</resources>

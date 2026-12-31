@@ -1,0 +1,196 @@
+package com.braviafamily.tv.player
+
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.compose.runtime.*
+import androidx.media3.common.*
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.braviafamily.tv.BraviaFamilyApp
+import com.braviafamily.tv.data.db.Entry
+import com.braviafamily.tv.data.db.Watch
+import com.braviafamily.tv.data.repository.subtitle
+import kotlinx.coroutines.*
+
+fun initialQuality(name: String) = if (name.substringAfterLast('.').lowercase() in
+    listOf("rmvb","rm","flv","wmv","dat","vob")) "auto" else "direct"
+
+// A single press on a short clip should leave time to watch after the seek.
+fun seekStep(opera: Boolean, duration: Long): Long {
+    val standard = if (opera) 30_000L else 15_000L
+    return if (duration in 1..standard) (duration / 3).coerceAtLeast(1L) else standard
+}
+
+data class Attempt(val quality: String, val position: Long, val play: Boolean, val retries: Int = 0) {
+    fun recover(status: Int?, unsupported: Boolean): Attempt? = when {
+        status in listOf(401,403,410) && retries < 2 -> copy(retries = retries + 1)
+        unsupported && quality == "direct" -> copy(quality = "auto", retries = 0)
+        else -> null
+    }
+}
+
+fun subtitles(video: Entry, files: List<Entry>) = files.filter {
+    val prefix = video.name.substringBeforeLast('.')
+    val base = it.name.substringBeforeLast('.')
+    it.kind == video.kind && it.parent == video.parent && it.subtitle && base.startsWith(prefix, true) &&
+        (base.length == prefix.length || base[prefix.length] in " ._-([（【")
+}
+
+@OptIn(UnstableApi::class)
+class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.Listener {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val previous = app.repo.catalog.value.watches[video.fid]
+    private var attempt = Attempt(initialQuality(video.name), previous?.takeUnless { it.ended }?.position ?: 0, true)
+    private var loading: Job? = null
+    private var loaded = false
+    val player = ExoPlayer.Builder(app)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(app.api.http)))
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .build()
+    private val report = monitorPlayback(player, video)
+    var position by mutableLongStateOf(attempt.position)
+    var duration by mutableLongStateOf(previous?.duration ?: video.duration)
+    var ended by mutableStateOf(false)
+    var playing by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var quality by mutableStateOf("")
+    var tracks by mutableStateOf(Tracks.EMPTY)
+    private var foreground = true
+    private var wanted = true
+
+    fun start() {
+        report("start", position)
+        player.addListener(this)
+        prepare(attempt)
+        scope.launch {
+            while (isActive) {
+                delay(10_000)
+                if (player.isPlaying) save()
+            }
+        }
+    }
+
+    private fun prepare(next: Attempt) {
+        loading?.cancel()
+        attempt = next
+        position = next.position
+        wanted = next.play
+        loaded = false
+        ended = false
+        status = "正在准备播放…"
+        player.stop()
+        loading = scope.launch {
+            try {
+                val (item, label) = withContext(Dispatchers.IO) {
+                    val stream = app.api.stream(video.fid, next.quality)
+                    val external = subtitles(video, app.repo.catalog.value.items).mapNotNull { file ->
+                        ensureActive()
+                        runCatching {
+                            val mime = when (file.name.substringAfterLast('.').lowercase()) {
+                                "srt" -> MimeTypes.APPLICATION_SUBRIP
+                                "ass" -> MimeTypes.TEXT_SSA
+                                else -> MimeTypes.TEXT_VTT
+                            }
+                            MediaItem.SubtitleConfiguration.Builder(Uri.parse(app.api.stream(file.fid, "direct").url))
+                                .setMimeType(mime).setLabel(file.name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+                        }.getOrNull()
+                    }
+                    MediaItem.Builder().setUri(stream.url).setSubtitleConfigurations(external)
+                        .apply { if (next.quality != "direct") setMimeType(MimeTypes.APPLICATION_M3U8) }
+                        .build() to stream.quality
+                }
+                quality = if (label == "direct") "原画" else "云转码 " + label
+                player.setMediaItem(item, position)
+                player.playWhenReady = foreground && wanted
+                loaded = true
+                player.prepare()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                report("prepare-failed", position)
+                status = "暂时无法播放，请检查夸克登录或按下键切换清晰度"
+            }
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        val statusCode = generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        report("error-" + error.errorCode, position)
+        val unsupported = error.errorCode in 3001..4005 || error.errorCode in 5001..5004
+        tick()
+        val recovery = attempt.copy(position = position, play = wanted).recover(statusCode, unsupported)
+        if (recovery != null) prepare(recovery)
+        else status = "播放中断，按下键选择清晰度或按确认重试"
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+        this.tracks = tracks
+        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (audio.isNotEmpty() && audio.none { it.isSupported } && attempt.quality == "direct") {
+            scope.launch { yield(); switch("auto") }
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        playing = isPlaying
+        if (!isPlaying) save()
+    }
+
+    override fun onPlaybackStateChanged(state: Int) {
+        when (state) {
+            Player.STATE_IDLE -> Unit
+            Player.STATE_BUFFERING -> status = "正在缓冲…"
+            Player.STATE_READY -> { status = ""; tick() }
+            Player.STATE_ENDED -> { ended = true; save() }
+        }
+    }
+
+    fun tick() {
+        if (!loaded) return
+        position = player.currentPosition.coerceAtLeast(0)
+        if (player.duration > 0) duration = player.duration
+        report("tick", position)
+    }
+
+    fun save() {
+        tick()
+        if (position > 0 || ended) app.save(Watch(video.fid, position, duration, ended = ended))
+    }
+
+    fun switch(mode: String) { tick(); prepare(Attempt(mode, position, wanted)) }
+
+    fun toggle() {
+        if (player.playerError != null || !loaded && loading?.isActive != true) {
+            prepare(Attempt(attempt.quality, position, true))
+            return
+        }
+        if (ended) { seek(-position); wanted = true } else wanted = !wanted
+        if (loaded) player.playWhenReady = wanted && foreground
+        if (!wanted) save()
+    }
+
+    fun seek(delta: Long) {
+        ended = false
+        position = (position + delta).coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        report("seek", position)
+        if (loaded) player.seekTo(position)
+    }
+
+    fun visible(value: Boolean) {
+        foreground = value
+        if (loaded) player.playWhenReady = value && wanted
+        if (!value) save()
+    }
+
+    fun release() {
+        save()
+        scope.cancel()
+        report("release", position)
+        player.removeListener(this)
+        player.release()
+    }
+}

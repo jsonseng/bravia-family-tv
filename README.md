@@ -1,0 +1,82 @@
+# Bravia Family TV
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Package audit](docs/PACKAGE_AUDIT_GUIDE.md)
+
+A three-card Android TV launcher for families who want to watch TV, return to an opera, or pick up a series with a remote. The Chinese interface uses an Apple TV Top Shelf–inspired row of posters above the three entrances. The TV plays files directly from Quark Cloud Drive. No NAS, Docker container, or companion server is required.
+
+| Remote action | What happens |
+| --- | --- |
+| **看电视** · Red | Switches to the chosen HDMI input. Cold-boot switching is optional. HOME returns to the launcher. |
+| **看潮剧** · Green | Opens a large-type Chaoshan Opera library with a prominent resume card, pinned titles and multi-part folders. Press Green again in the hub to resume. |
+| **夸克追剧** · Yellow | Browses movies and grouped episodes, including 4K and HDR labels, playback history and external subtitles. |
+| Up twice from the dock, then hold OK for 3 seconds | Opens **设置** for Quark login, mobile pairing, diagnostics, Sony settings and the installed apps list. |
+
+Public poster suggestions help with browsing. Playback requires your own files. The color shortcuts are configurable. Some remotes reserve these keys for the system.
+
+## Compatibility
+
+| Platform | Evidence |
+| --- | --- |
+| Sony BRAVIA Android TV 12, 32-bit `armeabi-v7a` | Tested on hardware with HOME, HDMI passthrough, color keys, Quark direct streaming, 1080p AVC, 4K Main 10 HEVC, stereo AAC, SRT and resume. |
+| Android TV 9–14 (API 28–34) | Intended range. Other firmware and devices need separate checks. The deployment scripts require Sony firmware and owner profile 0. |
+
+HDR, Dolby Vision and audio format support depend on the device, display, file and installed codecs. Filename badges describe the source. They do not confirm the active decoder mode.
+
+## Build and verify
+
+Install JDK 17, Android SDK Platform 34, Build Tools 34.0.0 and platform-tools. Set `ANDROID_HOME` to your SDK or set `sdk.dir` in an untracked `local.properties`. Use Bash and Python 3 for the deployment tools.
+
+```sh
+./gradlew clean testDebugUnitTest assembleRelease lintDebug
+for script in scripts/*.sh; do bash -n "$script" || exit 1; done
+python3 scripts/test_safety.py
+```
+
+The Gradle 8.7 wrapper builds `app/build/outputs/apk/release/app-release.apk` with R8 and resource shrinking. The offline script tests use a simulated ADB executable. Only debug builds contain the synthetic media test routes.
+
+Personal release builds use the local debug signing key by default. Keep your key for future upgrades. For independent distribution, configure your own signing key **before the first install** with `-PcustomSigning=true` and local `signing.properties` containing `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Keep both files private. A different certificate cannot update an installed app in place.
+
+## Set up a TV you own
+
+Use a trusted network. Authorize the computer on the TV and keep the stock launcher enabled. The example address belongs to a documentation range. Replace it with your TV’s IPv4 address. The optional `SONY_TV_PORT` defaults to 5555.
+
+```sh
+export SONY_TV_IP=192.0.2.10
+snapshot=$(scripts/01_inspect_and_backup.sh)
+printf '%s\n' "$snapshot"
+```
+
+Inspect the snapshot locally. Check the model, firmware, current HOME, owner profile, enabled packages, HDMI inputs and accessibility state. After confirming the device, pin this specific snapshot and preview the setup.
+
+```sh
+scripts/01_inspect_and_backup.sh --approve "$snapshot"
+scripts/02_install_and_setup.sh
+```
+
+For a **fresh install**, run `scripts/02_install_and_setup.sh --apply` only after reviewing the preview. It takes another backup, installs the release APK, appends the color-key accessibility service and requests HOME. It refuses to overwrite an existing install. Test HOME and Back, then select the physical HDMI input in the console if detection is ambiguous. Verify manual switching before enabling boot-to-HDMI. Keep a private copy of the complete `backups/` directory. Disable network debugging when you finish.
+
+### Roll back
+
+Reconnect the same TV, authorize ADB, and set the same target variables. Run the restore from the project root.
+
+```sh
+scripts/04_rollback_all.sh --apply
+```
+
+This restores the recorded HOME, accessibility settings and any package overrides journaled by the scripts. The app, login and watch history stay installed. Turn off optional boot switching in Settings before retiring the launcher. The scripts stop on device, firmware or conflicting settings changes. Keep the original journal for review. Rollback covers recorded changes only. The optional package script ships with an empty allowlist.
+
+## Connect Quark and choose folders
+
+1. Open **设置** and select **扫码登录夸克**. Scan the TV with the Quark app and confirm. The TV completes login even if your phone browser sleeps.
+2. Scan the separate **手机管理台** QR with your phone camera. The console runs at `http://<tv-ip>:8765` while Settings is visible. Each opening creates a fresh pairing code.
+3. In **目录**, select existing media folders or create new ones. Bind each to opera or cinema and sync. Sync walks subfolders, so choose dedicated media folders. The TV can refresh the library later.
+
+## Privacy and service terms
+
+The console uses plain HTTP on the local network. Anyone who can see the pairing code can use it during that session. The code expires when Settings closes. Never expose ADB or the console to the internet. Prefer QR login over pasting a cookie. Android Keystore protects the encryption key for stored credentials. Local catalog data, watch history, snapshots and exported settings can still be sensitive.
+
+The app requests public recommendations from Douban and can query TMDB when configured. Artwork uses a separate HTTP client. Report issues with synthetic examples only. Remove addresses, QR codes, identifiers, account details, filenames, logs and signed links before sharing.
+
+This independent project is unaffiliated with Sony, Apple, Quark, Douban and TMDB. Use authorized accounts and only content you own or have permission to play. The community integrations use web APIs that can change or stop working. Membership and provider terms apply. The project supplies no media, subscriptions or credentials.
+
+[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

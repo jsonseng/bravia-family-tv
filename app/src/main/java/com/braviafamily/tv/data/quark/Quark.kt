@@ -1,0 +1,195 @@
+package com.braviafamily.tv.data.quark
+
+import com.braviafamily.tv.data.db.Entry
+import com.braviafamily.tv.data.prefs.Root
+import com.google.gson.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+
+private const val DRIVE = "https://drive-pc.quark.cn/1/clouddrive/"
+internal const val AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+private val gson = Gson()
+fun JsonObject.str(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+fun JsonObject.child(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
+
+fun OkHttpClient.json(url: String, params: Map<String, String> = emptyMap(), body: Any? = null): JsonObject {
+    val target = url.toHttpUrl().newBuilder().apply {
+        params.forEach { (k, v) -> addQueryParameter(k, v) }
+    }.build()
+    val req = Request.Builder().url(target).apply {
+        body?.let { post(gson.toJson(it).toRequestBody("application/json".toMediaType())) }
+    }.build()
+    return newCall(req).execute().use { response ->
+        if (!response.isSuccessful) throw HttpStatus(response.code)
+        JsonParser.parseReader(response.body!!.charStream()).asJsonObject
+    }
+}
+
+data class Account(val name: String, val level: String, val used: Long, val total: Long)
+data class Stream(val url: String, val quality: String = "direct")
+object QuarkParser {
+    fun fileList(json: JsonObject, kind: String, parent: String): List<Entry> =
+        json.child("data").getAsJsonArray("list").map { item ->
+            val f = item.asJsonObject
+            val info = f.child("video_info")
+            val thumb = listOf("big_thumbnail", "thumbnail", "preview_url")
+                .map { f.str(it) }.firstOrNull { it.startsWith("https://") }.orEmpty()
+            Entry(kind, f["fid"].asString, parent, f["file_name"].asString,
+                f.str("dir") == "true" || f.str("file_type") == "0", thumb,
+                ((f.str("duration").ifBlank { info.str("duration") }).toDoubleOrNull()?.times(1000))?.toLong() ?: 0)
+        }
+
+    fun direct(json: JsonObject): Stream {
+        val data = json["data"]
+        val row = if (data.isJsonArray) data.asJsonArray.first().asJsonObject else data.asJsonObject
+        return Stream(valid(row.str("download_url")))
+    }
+
+    fun hls(json: JsonObject, quality: String): Stream {
+        val streams = json.child("data").getAsJsonArray("video_list").mapNotNull {
+            val row = it.asJsonObject
+            val info = row.child("video_info")
+            val url = info.str("url").ifBlank { row.str("url") }
+            val label = row.str("resolution").ifBlank { info.str("resolution") }.lowercase()
+            if (url.isBlank() || row.str("accessable") == "false") null else Stream(valid(url), label)
+        }
+        val ranks = listOf("4k", "2k", "super", "high", "normal", "low")
+        return streams.firstOrNull { it.quality == quality } ?: ranks.firstNotNullOfOrNull { rank ->
+            streams.firstOrNull { it.quality == rank }
+        } ?: throw IOException("暂无转码")
+    }
+
+    private fun valid(url: String) = url.also { require(it.toHttpUrl().isHttps) }
+}
+
+internal class FolderProblem(val reason: String, val code: String = "") : IOException(reason)
+
+internal fun validateFolder(parentFid: String, name: String) {
+    if (!parentFid.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) throw FolderProblem("上级目录无效，请刷新目录")
+    if (name.isBlank() || name != name.trim() || name.length > 120 || name.endsWith('.') ||
+        name.any { it.isISOControl() || it in "\\/:*?\"<>|" }) {
+        throw FolderProblem("请输入有效的文件夹名称，不能包含路径或特殊符号")
+    }
+}
+
+class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = cookies.client()) {
+    private val folderWrites by lazy { http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build() }
+    val account = MutableStateFlow<Account?>(null)
+    private fun drive(path: String, params: Map<String, String> = emptyMap(), body: Any? = null): JsonObject {
+        val json = http.json(DRIVE + path, mapOf("pr" to "ucpro", "fr" to "pc", "uc_param_str" to "") + params, body)
+        if (json.str("status") !in listOf("", "200") || json.str("code") !in listOf("", "0")) {
+            if (json.str("status") in listOf("401", "403")) account.value = null
+            throw DriveStatus(json.str("code").takeUnless { it == "0" || it.isBlank() } ?: json.str("status"))
+        }
+        return json
+    }
+
+    fun member(fallbackName: String = ""): Account {
+        val d = drive("member", mapOf("fetch_subscribe" to "true", "_ch" to "home",
+            "fetch_identity" to "true")).child("data")
+        val total = d.str("total_capacity").toLongOrNull() ?: throw IOException("未返回容量")
+        val name = d.str("nickname").ifBlank { d.child("user_info").str("nickname") }.ifBlank { fallbackName }.ifBlank {
+            runCatching { http.json("https://pan.quark.cn/account/info").child("data").str("nickname") }.getOrDefault("")
+        }
+        return Account(name.ifBlank { "夸克网盘" },
+            d.str("member_type").ifBlank { d.str("vip_type") }.ifBlank { "普通用户" },
+            d.str("use_capacity").toLongOrNull() ?: 0L, total).also { account.value = it }
+    }
+
+    // A successful HTTP response or account profile alone does not grant drive access.
+    internal fun verifyLogin(name: String = ""): Account {
+        // Some accounts receive the drive cookie on config, others on member or file/sort.
+        if (cookies.loadForRequest(DRIVE.toHttpUrl()).none { it.name == "__puus" }) {
+            runCatching { drive("config") }
+        }
+        val verified = loginStep("获取会员信息") { member(name) }
+        loginStep("验证网盘目录") {
+            val root = drive("file/sort", mapOf("pdir_fid" to "0", "_page" to "1",
+                "_size" to "1", "_fetch_total" to "1"))
+            check(root.str("status") == "200" && root.str("code") in listOf("", "0"))
+            check(root.child("data").get("list")?.isJsonArray == true)
+            check(cookies.loadForRequest(DRIVE.toHttpUrl()).isNotEmpty())
+        }
+        return verified
+    }
+
+    internal fun commitLogin(trial: QuarkApiClient, verified: Account): Account {
+        loginStep("保存登录凭证") { cookies.adopt(trial.cookies) }
+        account.value = verified
+        return verified
+    }
+
+    fun login(input: String): Account {
+        val trial = loginStep("读取手动凭证") {
+            require('=' in input && input.length <= 16384 && input.all { it.code in 32..126 })
+            val jar = QuarkCookieStore(input.trim())
+            QuarkApiClient(jar, jar.loginClient())
+        }
+        return commitLogin(trial, trial.verifyLogin())
+    }
+
+    @Synchronized fun createFolder(parentFid: String, folderName: String): Root {
+        validateFolder(parentFid, folderName)
+        // Re-read before writing, including after a double tap or an ambiguous network failure.
+        if (list("", parentFid).any { it.name == folderName }) {
+            throw FolderProblem("已存在同名文件或目录，请直接选择已有目录")
+        }
+        val response = folderWrites.json(DRIVE + "file", mapOf("pr" to "ucpro", "fr" to "pc"), mapOf(
+            "pdir_fid" to parentFid, "file_name" to folderName, "dir_path" to "", "dir_init_lock" to false
+        ))
+        val code = response.str("code")
+        if (code != "0" || response.str("status") !in listOf("", "200")) {
+            val numeric = code.takeUnless { it == "0" || it.isBlank() } ?: response.str("status")
+            throw FolderProblem("夸克未能创建目录，请检查同名文件和写入权限",
+                numeric.takeIf { it.matches(Regex("-?[0-9]{1,10}")) }.orEmpty())
+        }
+        val data = response.child("data")
+        val fid = data.str("fid")
+        if (fid.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && fid != parentFid && data.str("file_name") == folderName) {
+            return Root(fid, folderName)
+        }
+        // A successful creation can precede its appearance in file/sort. Only retry the read.
+        // The preflight established that this exact name was absent in this parent.
+        for (waitMs in listOf(0L, 350L, 750L, 1_500L, 2_500L)) {
+            if (waitMs > 0) Thread.sleep(waitMs)
+            val children = try {
+                list("", parentFid)
+            } catch (e: IOException) {
+                if (e is DriveStatus || e is HttpStatus) throw e
+                continue
+            }
+            val created = children.singleOrNull { it.folder && it.name == folderName } ?: continue
+            if (created.fid != parentFid && created.fid.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) {
+                return Root(created.fid, created.name)
+            }
+        }
+        throw FolderProblem("未能确认创建结果，请刷新目录后查看")
+    }
+
+    fun list(kind: String, parent: String): List<Entry> {
+        val files = linkedMapOf<String, Entry>()
+        var page = 1
+        while (true) {
+            val json = drive("file/sort", mapOf("pdir_fid" to parent, "_page" to page++.toString(),
+                "_size" to "100", "_fetch_total" to "1", "_sort" to "file_type:asc,file_name:asc"))
+            check(json.str("code") == "0" && json.child("data").get("list")?.isJsonArray == true)
+            val batch = QuarkParser.fileList(json, kind, parent)
+            val previous = files.size
+            batch.forEach { files[it.fid] = it }
+            val total = json.child("metadata").str("_total").toIntOrNull()
+            if (total != null && files.size >= total || total == null && batch.size < 100) break
+            check(files.size > previous) { "夸克分页异常" }
+        }
+        return files.values.toList()
+    }
+
+    fun stream(fid: String, quality: String): Stream = if (quality == "direct")
+        QuarkParser.direct(drive("file/download", body = mapOf("fids" to listOf(fid))))
+    else QuarkParser.hls(drive("file/v2/play", body = mapOf(
+        "fid" to fid, "resolutions" to "normal,high,super,2k,4k", "supports" to "m3u8"
+    )), quality)
+}

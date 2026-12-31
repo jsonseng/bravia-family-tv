@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>客厅影院 · 家庭管理台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top left,#123b39,transparent 500px),#0a101b;color:#f6f9ff;font:16px/1.6 system-ui,sans-serif;min-height:100vh}
+main{max-width:720px;margin:auto;padding:32px 18px 100px}header,.row,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:2px}h2{font-size:21px;margin-bottom:12px}
+small,p,label{color:#b8c5d9}small{letter-spacing:1px}nav{margin:24px 0;gap:6px;flex-wrap:nowrap;overflow:auto}
+article{background:#172030e8;border:1px solid #2b394d;padding:20px;margin:14px 0;border-radius:22px;box-shadow:0 10px 34px #03091740}
+button,input,select,textarea{font:inherit;border:1px solid #39475e;border-radius:12px;color:#f8fafc;background:#101a2a;min-height:46px;padding:9px 12px;max-width:100%}
+input:not([type=checkbox]),select,textarea{width:100%;margin:5px 0 10px}textarea{resize:vertical}input[type=checkbox]{vertical-align:middle;accent-color:#2ebd85;width:19px;margin:0 8px 0 0}
+button{cursor:pointer;background:#26354a;border:0;overflow-wrap:anywhere}button:active{transform:scale(.97)}button.primary,nav button.active{background:#52d69f;color:#0a201a;font-weight:700}
+nav button{flex:1 0 auto;border-radius:24px;font-size:15px;padding:9px 14px}
+label{display:block;margin-top:9px}p{margin:8px 0 14px;overflow-wrap:anywhere}strong{color:#67e8b6}#note{position:fixed;z-index:3;bottom:22px;left:50%;transform:translateX(-50%);width:max-content;max-width:92%;padding:12px 18px;background:#f9e2b5;color:#25190b;box-shadow:0 8px 28px #0006;border-radius:12px}
+#qr{display:block;width:min(100%,300px);margin:12px auto;border-radius:16px}#qr:not([src]){display:none}#folders button{display:block;margin:6px 0;width:100%;text-align:left}
+#operas article{padding:14px}.row label{margin:0}.row button{flex:1}#guide{font-size:14px}summary{cursor:pointer;margin:18px 0;color:#bacce3}
+:focus-visible{outline:3px solid #38bdf8} [hidden]{display:none!important}
+</style>
+<main>
+<header><div><small>BRAVIA　/　家庭管理台</small><h1>客厅影院</h1></div><strong id="online">连接中…</strong></header>
+<nav id="nav"></nav>
+<section>
+<article><h2>夸克网盘</h2><p id="account">请在电视设置页扫码配对</p>
+<div class="row"><button id="start" class="primary">生成夸克登录二维码</button><button id="testAccount">测试会员与容量</button></div>
+<p>可直接在电视设置选「扫码登录夸克」。用夸克 App 扫电视上的登录码，确认后电视会自动完成登录。</p>
+<img id="qr" alt="夸克登录二维码">
+<p id="qrState" role="status" aria-live="polite"></p>
+<div class="row"><button id="checkQr">手动刷新登录状态</button><button id="choose" class="primary" hidden>选择目录</button></div>
+<details><summary>手动输入本人 Cookie</summary>
+<p>管理台使用明文 HTTP。仅在可信家庭网络使用，请勿共享配对链接。</p>
+<textarea id="cookie" autocomplete="off" autocapitalize="off" spellcheck="false" rows="4" placeholder="仅粘贴本人的 Cookie"></textarea>
+<button id="login" class="primary">测试连接并保存</button></details></article>
+<article><h2>家庭片单</h2><p id="syncInfo"></p><button id="sync" class="primary">立即同步片单</button></article>
+</section>
+<section hidden>
+<article><h2>已绑定目录</h2><div id="roots"></div></article>
+<article><h2>选择网盘目录</h2><p id="path"></p><div class="row"><button id="up">上一级</button>
+<button id="opera">加入潮剧</button><button id="cinema">加入追剧</button></div>
+<p><button id="newFolder" type="button" aria-controls="createFolder" aria-expanded="false">＋ 新建文件夹</button></p>
+<form id="createFolder" hidden>
+<label>在当前目录下新建<input id="folderName" maxlength="120" placeholder="文件夹名称" autocomplete="off" required></label>
+<div class="row"><button id="create" class="primary" type="submit">创建并进入</button>
+<button type="button" id="cancelCreate">取消</button></div>
+</form>
+<div id="folders"></div></article>
+<button id="sync2" class="primary">立即同步片单</button><p id="syncProgress"></p>
+</section>
+<section hidden><h2>潮剧整理</h2><p>置顶常看的剧目，或为父母换一个熟悉的名字。</p><div id="operas"></div></section>
+<section hidden>
+<article><h2>电视输入</h2>
+<label>HDMI 输入<select id="hdmi"></select></label>
+<label>物理端口号（自动识别与索尼回退使用）<input id="port" type="number" min="1" max="8"></label>
+<label><input type="checkbox" id="boot">冷启动自动进入电视</label>
+<label>待机超过多少分钟后切台（0 关闭）<input type="number" min="0" max="1440" id="wake"></label>
+<label><input type="checkbox" id="lastFocus">首页记住上次选择</label>
+<label>索尼本地 PSK（可选）<input id="psk" type="password" autocomplete="new-password" placeholder="留空保留原值"></label>
+</article>
+<article><h2>遥控器彩键</h2><div id="keys"></div></article>
+<article><h2>追剧海报 · TMDB</h2><p>仅用于追剧。更换接口会清除旧密钥，请仅使用可信的 HTTPS 代理。</p>
+<label>API 密钥<input type="password" id="key" autocomplete="new-password"></label>
+<label>API 地址<input type="url" id="tmdb"></label><label>图片地址（含尺寸）<input type="url" id="images"></label>
+<button id="test">测试 TMDB</button></article><button id="save" class="primary">保存电视与遥控器设置</button>
+</section>
+<section hidden><article><h2>备份与恢复</h2><p>仅包含设置、观看记录和潮剧整理。恢复将替换现有数据，随后请同步片单。</p>
+<button id="backup" class="primary">导出 JSON</button><label>导入本地备份<input type="file" id="restore" accept=".json,application/json"></label></article>
+<article><h2>本机诊断</h2><div id="health"></div><button id="refresh">刷新状态</button></article></section>
+<p id="guide">仅用于可信家庭网络 · 退出电视设置后自动断开</p>
+</main>
+<div id="note" role="status" hidden></div>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const token = location.hash.slice(1)
+history.replaceState(null,'','/')
+let state, tab=0, notice, qrTimer, progressTimer
+const path=[{fid:'0',name:'根目录'}]
+function message(text){
+  $('note').textContent=text
+  $('note').hidden=false
+  clearTimeout(notice)
+  notice=setTimeout(()=>$('note').hidden=true,4500)
+}
+function handle(fn){return async event=>{
+  try{await fn(event)}catch(error){message(error.message || '连接中断，请在电视设置页重新扫码')}
+}}
+function node(parent,tag,text,action){
+  const el=document.createElement(tag)
+  el.textContent=text
+  if(action) el.onclick=handle(action)
+  parent.append(el)
+  return el
+}
+async function api(method,data={},read=false){
+  if(!token) throw Error('配对信息已丢失，请重新扫描电视上的手机管理台二维码')
+  const controller=new AbortController()
+  const timeout=setTimeout(()=>controller.abort(),read?8000:40000)
+  try{
+    const headers={'X-Family-Token':token}
+    if(!read)headers['Content-Type']='application/json'
+    const response=await fetch('/api/'+method,{method:read?'GET':'POST',headers,
+      body:read?undefined:JSON.stringify(data),signal:controller.signal,cache:'no-store'})
+    if(response.status===403) throw Error('配对已失效（HTTP 403），请重新扫描电视上的手机管理台二维码')
+    const body=await response.json().catch(()=>{throw Error('电视返回数据异常（HTTP '+response.status+'）')})
+    if(!response.ok) throw Error((body.error||'请求失败')+'（'+(body.code||'HTTP '+response.status)+'）')
+    return body
+  } catch(error) {
+    if(error.name==='AbortError'||error instanceof TypeError) throw Error('无法连接电视，请检查网络，并保持电视设置页开启')
+    throw error
+  } finally {clearTimeout(timeout)}
+}
+async function show(n){
+  tab=n
+  document.querySelectorAll('section').forEach((s,i)=>s.hidden=i!==n)
+  Array.from($('nav').children).forEach((b,i)=>b.classList.toggle('active',i===n))
+  if(n===1) await folders()
+}
+;['夸克','目录','潮剧','遥控器','诊断'].forEach((title,n)=>node($('nav'),'button',title,()=>show(n)))
+function renderRoots(){
+  const box=$('roots')
+  box.replaceChildren()
+  for(const [kind,title] of [['opera','潮剧'],['cinema','追剧']]){
+    node(box,'p',title+' · '+state.settings[kind].length+' 个目录')
+    for(const root of state.settings[kind]) node(box,'button',root.name+'  ×',()=>bind(kind,root,true))
+  }
+}
+async function bind(kind,root,remove=false){
+  const settings=JSON.parse(JSON.stringify(state.settings))
+  settings[kind]=settings[kind].filter(r=>r.fid!==root.fid)
+  if(!remove) settings[kind].push(root)
+  await api('settings',{settings})
+  state.settings=settings
+  renderRoots()
+  message('已保存，请同步片单')
+}
+function folderForm(open){
+  $('createFolder').hidden=!open
+  $('newFolder').setAttribute('aria-expanded',String(open))
+  $('folderName').value=''
+  if(open)$('folderName').focus()
+}
+$('newFolder').onclick=()=>folderForm($('createFolder').hidden)
+$('cancelCreate').onclick=()=>folderForm(false)
+$('createFolder').onsubmit=handle(async event=>{
+  event.preventDefault()
+  const current=path[path.length-1]
+  const name=$('folderName').value.trim()
+  if(!name)return message('请输入文件夹名称')
+  if($('create').disabled)return
+  $('create').disabled=true
+  try{
+    const created=await api('quark/mkdir',{fid:current.fid,name})
+    if(current===path[path.length-1]){
+      path.push(created)
+      await folders()
+      message('已创建，选择「加入潮剧」或「加入追剧」即可绑定')
+    }else message('已在原目录下创建文件夹')
+  }finally{$('create').disabled=false}
+})
+async function folders(){
+  folderForm(false)
+  $('path').textContent=path.map(p=>p.name).join(' / ')
+  $('up').disabled=path.length===1
+  $('folders').replaceChildren()
+  const current=path[path.length-1]
+  const result=await api('folders',{fid:current.fid})
+  if(current!==path[path.length-1]) return
+  for(const f of result) node($('folders'),'button','▸　'+f.name,async()=>{path.push(f);await folders()})
+  if(!result.length) node($('folders'),'p','当前目录没有下级文件夹')
+}
+$('up').onclick=handle(async()=>{if(path.length>1)path.pop();await folders()})
+for(const kind of ['opera','cinema']) $(kind).onclick=handle(()=>bind(kind,path[path.length-1]))
+function select(el,values,selected){
+  el.replaceChildren()
+  for(const [value,label] of values) el.add(new Option(label,value,false,value===selected))
+}
+function curation(){
+  const list=$('operas')
+  list.replaceChildren()
+  if(!state.operas.length)node(list,'p','绑定并同步潮剧目录后，剧目会显示在这里。')
+  for(const item of state.operas){
+    const card=node(list,'article','')
+    const title=node(card,'input','')
+    title.value=item.title
+    title.maxLength=120
+    const row=node(card,'div','')
+    row.className='row'
+    function check(label,enabled){
+      const box=node(row,'label',label), field=document.createElement('input')
+      field.type='checkbox'
+      field.checked=enabled
+      box.prepend(field)
+      return field
+    }
+    const pinned=check('置顶',item.pinned), hidden=check('隐藏',item.hidden)
+    node(row,'button','保存',async()=>{
+      await api('edit',{fid:item.fid,title:title.value,pinned:pinned.checked,hidden:hidden.checked})
+      message('已保存')
+    })
+  }
+}
+function health(){
+  $('health').replaceChildren()
+  for(const [k,v] of Object.entries(state.diagnostics)) node($('health'),'p',k+'　'+v)
+  const counts=state.videoCounts
+  const detail=counts?' · 潮剧 '+counts.opera+' 部 · 追剧 '+counts.cinema+' 部':''
+  $('syncInfo').textContent=$('syncProgress').textContent=state.diagnostics['片单']+detail
+}
+function renderAccount(a){
+  const gb=v=>(v/1073741824).toFixed(1)+' GB'
+  $('account').textContent=a?a.name+' · '+a.level+'　'+gb(a.used)+' / '+gb(a.total):'未登录或需要重新验证'
+  $('choose').hidden=!a
+}
+async function refresh(){
+  state=await api('state')
+  $('online').textContent='● 已配对'
+  const s=state.settings
+  renderAccount(state.account)
+  for(const k of ['port','tmdb','images'])$(k).value=s[k]
+  $('wake').value=s.wakeMinutes
+  $('boot').checked=s.boot
+  $('lastFocus').checked=s.lastFocus
+  $('key').placeholder=state.hasKey?'已保存，留空保留原值':'可选'
+  select($('hdmi'),[['','自动识别'],...state.inputs.map(i=>[i.id,i.label+' · '+i.id.split('/').pop()])],s.hdmi)
+  $('keys').replaceChildren()
+  ;['红键','绿键','黄键','蓝键'].forEach((label,n)=>{
+    const el=node(node($('keys'),'label',label),'select','')
+    select(el,[['tv','看电视'],['opera','看潮剧'],['cinema','夸克追剧'],['','不接管']],s.keys[n])
+  })
+  renderRoots()
+  curation()
+  health()
+}
+let qrRead=0,starting=false
+function qrMessage(text,error=false){
+  $('qrState').textContent=text
+  $('qrState').style.color=error?'#ffd097':'#67e8b6'
+}
+function renderQr(result){
+  const {state:step,message,account,image,code}=result
+  if(image){
+    if($('qr').getAttribute('src')!==image)$('qr').src=image
+  }else $('qr').removeAttribute('src')
+  if(step==='success'&&account){
+    renderAccount(account)
+    qrMessage('✅ 登录成功（'+account.name+' / '+account.level+'），已可选择目录！')
+  }else if(['expired','cancelled','error'].includes(step)){
+    qrMessage(message+(code?'（'+code+'）':''),true)
+  }else if(step==='idle'){
+    qrMessage('可在电视或本页生成新的登录码')
+  }else if(['starting','waiting','scanned','exchanging'].includes(step)){
+    qrMessage(message+(code?'（'+code+'）':''))
+  }else throw Error('电视返回了未知状态，请手动刷新')
+}
+async function checkQr(start=false){
+  if(starting)return
+  const id=++qrRead
+  clearTimeout(qrTimer)
+  if(start){
+    starting=true
+    $('start').disabled=true
+    $('qr').removeAttribute('src')
+    qrMessage('正在生成登录二维码…')
+  }
+  let retry=2000
+  try{
+    const result=await api('quark/qr/'+(start?'start':'status'),{},!start)
+    if(id!==qrRead)return
+    renderQr(result)
+    if(result.state==='idle')retry=5000
+    if(['success','expired','cancelled','error'].includes(result.state))retry=0
+  }catch(error){
+    if(id!==qrRead)return
+    qrMessage(error.message,true)
+    if(!token||error.message.includes('HTTP 403')){
+      $('online').textContent='配对已失效'
+      $('qr').removeAttribute('src')
+      retry=0
+    }
+  }finally{
+    if(start){starting=false;$('start').disabled=false}
+    if(id===qrRead&&retry&&!document.hidden)qrTimer=setTimeout(()=>checkQr(),retry)
+  }
+}
+$('start').onclick=()=>checkQr(true)
+$('checkQr').onclick=()=>checkQr()
+$('choose').onclick=handle(()=>show(1))
+function resumeQr(){if(!document.hidden)checkQr()}
+document.addEventListener('visibilitychange',resumeQr)
+window.addEventListener('focus',resumeQr)
+window.addEventListener('pageshow',resumeQr)
+$('login').onclick=$('testAccount').onclick=handle(async event=>{
+  const manual=event.currentTarget.id==='login'
+  if(manual&&!$('cookie').value.trim())return message('请先粘贴本人 Cookie')
+  try{
+    const account=await api('login',{cookie:manual?$('cookie').value:''})
+    renderAccount(account)
+    if(manual){
+      ++qrRead
+      clearTimeout(qrTimer)
+      $('qr').removeAttribute('src')
+      qrMessage('登录成功，已可选择目录！')
+    }
+    await refresh()
+    message('连接正常')
+  }catch(error){qrMessage(error.message,true)}
+  finally{if(manual)$('cookie').value=''}
+})
+$('sync').onclick=$('sync2').onclick=handle(async()=>{
+  await api('sync')
+  clearTimeout(progressTimer)
+  const update=handle(async()=>{
+    state=await api('state')
+    health()
+    if(/同步中|正在/.test(state.diagnostics['片单']))progressTimer=setTimeout(update,1800)
+    else curation()
+  })
+  await update()
+})
+$('save').onclick=$('test').onclick=handle(async event=>{
+  const testing=event.currentTarget.id==='test'
+  const settings={...state.settings,hdmi:$('hdmi').value,port:Number($('port').value),boot:$('boot').checked,
+    lastFocus:$('lastFocus').checked,wakeMinutes:Number($('wake').value),tmdb:$('tmdb').value,images:$('images').value,
+    keys:Array.from($('keys').querySelectorAll('select'),s=>s.value)}
+  await api(testing?'test':'settings',{settings,key:$('key').value,psk:$('psk').value})
+  if(!testing){$('key').value=$('psk').value='';await refresh()}
+  message(testing?'TMDB 连接正常':'已保存')
+})
+$('refresh').onclick=handle(refresh)
+$('backup').onclick=handle(async()=>{
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(await api('backup'))],{type:'application/json'}))
+  link.download='family-tv.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),5000)
+})
+$('restore').onchange=handle(async()=>{
+  const file=$('restore').files[0]
+  if(file&&confirm('确认用此备份替换当前设置、潮剧整理和观看记录？')){
+    await api('restore',JSON.parse(await file.text()))
+    await refresh()
+    message('恢复成功，请同步片单')
+  }
+})
+show(0)
+handle(async()=>{await refresh();await checkQr()})()
+</script>
+</html>
