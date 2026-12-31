@@ -18,7 +18,7 @@ import com.braviafamily.tv.remote.ColorKeyHandler
 import com.braviafamily.tv.ui.*
 import kotlinx.coroutines.channels.Channel
 
-private data class Page(val route: String, val show: Show? = null, val file: Entry? = null)
+private data class Page(val route: String, val show: Show? = null, val file: Entry? = null, val restart: Boolean = false)
 
 class MainActivity : ComponentActivity() {
     private val requests = Channel<String>(Channel.UNLIMITED)
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
         val app = application as BraviaFamilyApp
         setContent {
             MaterialTheme {
-                androidx.compose.material3.MaterialTheme(colorScheme = darkColorScheme(primary = Jade)) {
+                androidx.compose.material3.MaterialTheme(colorScheme = darkColorScheme(primary = com.braviafamily.tv.ui.theme.TextPrimary)) {
                     WithPhotos { Family(app, route(intent), requests) }
                 }
             }
@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
     val data by app.repo.catalog.collectAsState()
     val shelves by app.repo.shelves.collectAsState()
     val (opera, cinema) = shelves
-    val latestOpera by rememberUpdatedState(opera.filter { it.recent != null }.maxByOrNull { it.recent!!.updated })
+    val latestOpera by rememberUpdatedState(remember(opera) { opera.maxByOrNull { it.recent?.updated ?: 0L }?.takeIf { it.recent != null } })
     val stack = remember { mutableStateListOf(Page("home")).apply { if (initial != "home") add(Page(initial)) } }
     var homeFocus by remember { mutableIntStateOf(if (config.lastFocus) app.settings.lastCard else 0) }
     val page = stack.last()
@@ -111,9 +111,11 @@ class MainActivity : ComponentActivity() {
             }) { stack.add(Page("settings")) }
             OPERA -> OperaHubScreen(app, data, opera, ::open, ::play, ::back)
             CINEMA -> CinemaHubScreen(app, data, cinema, ::open, ::play, ::back)
-            "detail" -> MediaDetailScreen(data, page.show!!, ::play)
+            "detail" -> MediaDetailScreen(data, page.show!!) { file, restart ->
+                stack.add(Page("player", page.show, file, restart))
+            }
             "settings" -> HiddenSettingsScreen(app)
-            "player" -> PlayerScreen(app, page.show!!, page.file!!, ::back)
+            "player" -> PlayerScreen(app, page.show!!, page.file!!, page.restart, ::back)
         }
     }
 }

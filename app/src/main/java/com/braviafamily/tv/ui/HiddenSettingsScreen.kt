@@ -7,13 +7,17 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
+import com.braviafamily.tv.ui.theme.*
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -25,7 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 
 // The settings screen opens while OK is still held on Home. Ignore its tail
-// so the newly focused refresh button doesn't receive a stray click.
+// so the newly focused login button doesn't receive a stray click.
 internal class OpeningPress {
     private var pending = true
     fun consume(code: Int, action: Int, repeat: Int): Boolean {
@@ -73,121 +77,136 @@ internal class OpeningPress {
             .onFailure { Toast.makeText(app, "系统未提供此入口", Toast.LENGTH_LONG).show() }
     }
 
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Scene(Art.Live, shade = Color(0xe0080c14))
+        Box(Modifier.matchParentSize().drawWithCache {
+            val night = Brush.radialGradient(listOf(Color(0xff0d1018), Color(0xff06080e)),
+                center = Offset(size.width * .24f, size.height * .2f), radius = size.width * .76f)
+            onDrawBehind { drawRect(night) }
+        })
         if (overlay.isNotEmpty()) BackHandler { overlay = "" }
         when (overlay) {
             "info" -> DiagnosticsScreen(diagnostics) { overlay = "" }
-            "apps" -> {
-                val apps = remember {
-                    val pm = app.packageManager
-                    listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER).flatMap { category ->
-                        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
-                    }.distinctBy { it.activityInfo.packageName }.sortedBy { it.loadLabel(pm).toString() }
-                }
-                LazyColumn(Modifier.width(500.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(11.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, contentPadding = PaddingValues(vertical = 42.dp)) {
-                    item { Chip("返回设置", initial = true) { overlay = "" } }
-                    items(apps) { info ->
-                        SettingsRow(info.loadLabel(app.packageManager).toString()) {
-                            launch(Intent.makeMainActivity(ComponentName(info.activityInfo.packageName, info.activityInfo.name)))
-                        }
-                    }
-                }
-            }
+            "apps" -> AppsScreen(app, ::launch) { overlay = "" }
             else -> Row(Modifier.fillMaxWidth().onPreviewKeyEvent {
                 val event = it.nativeKeyEvent
                 openingPress.consume(event.keyCode, event.action, event.repeatCount)
-            }.padding(horizontal = 56.dp), horizontalArrangement = Arrangement.spacedBy(38.dp),
+            }.padding(horizontal = 50.dp), horizontalArrangement = Arrangement.spacedBy(34.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                LoginPanel(login, server, account?.name, Modifier.weight(1f))
-                Column(Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val scanning = login.state in listOf("starting", "waiting", "scanned", "exchanging")
-                    SettingsRow(when {
+                LoginPanel(login, server, account?.name, Modifier.weight(.40f))
+                Column(Modifier.weight(.56f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val scanning = login.scanning
+                    GroupTitle("片库与账号")
+                    SettingsRow(Symbol.Person, when {
                         scanning -> "取消扫码，返回管理台"
                         account != null -> "扫码切换夸克账号"
                         else -> "扫码登录夸克"
                     }, initial = true) {
                         session?.let { if (scanning) it.cancel() else it.start() }
                     }
-                    SettingsRow("立即刷新全部片单") { app.repo.sync() }
-                    SettingsRow("开机进入 HDMI " + config.port, if (config.boot) "已开启" else "关") {
+                    SettingsRow(Symbol.Refresh, "立即刷新全部片单") { app.repo.sync() }
+                    GroupTitle("电视与遥控", grouped = true)
+                    SettingsRow(Symbol.TV, "开机进入 HDMI " + config.port, if (config.boot) "已开启" else "已关闭") {
                         app.settings.update(config.copy(boot = !config.boot))
                     }
-                    SettingsRow("遥控器快捷键", diagnostics["彩键服务"].toString()) {
+                    SettingsRow(Symbol.Grid, "遥控器快捷键", diagnostics["彩键服务"].toString()) {
                         launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
-                    SettingsRow("打开索尼原生系统设置") { launch(Intent(Settings.ACTION_SETTINGS)) }
-                    SettingsRow("打开全部已安装应用") { overlay = "apps" }
-                    SettingsRow("本机诊断信息") { overlay = "info" }
-                    Label("片单  ·  " + diagnostics["片单"], Modifier.padding(start = 12.dp, top = 5.dp),
-                        size = 15, color = Soft)
+                    GroupTitle("系统与诊断", grouped = true)
+                    SettingsRow(Symbol.Gear, "打开索尼原生系统设置") { launch(Intent(Settings.ACTION_SETTINGS)) }
+                    SettingsRow(Symbol.Grid, "打开全部已安装应用") { overlay = "apps" }
+                    SettingsRow(Symbol.Info, "本机诊断信息") { overlay = "info" }
+                    val state by app.repo.syncStatus.collectAsState()
+                    Label("片单  ·  $state", Modifier.padding(start = 13.dp, top = 4.dp), Type.Meta, size = 13)
                 }
             }
         }
     }
 }
 
+private val QrStatus.scanning get() = state in listOf("starting", "waiting", "scanned", "exchanging")
+
+@Composable private fun GroupTitle(label: String, grouped: Boolean = false) {
+    Label(label, Modifier.padding(start = 10.dp, top = if (grouped) 10.dp else 0.dp),
+        Type.Badge, size = 12, color = TextPrimary.copy(.48f))
+}
+
 @Composable private fun LoginPanel(login: QrStatus, server: LanConsoleServer?, nickname: String?, modifier: Modifier) {
-    val scanning = login.state in listOf("starting", "waiting", "scanned", "exchanging")
-    val code = if (scanning) login.address else server?.pairingUrl.orEmpty()
+    val code = if (login.scanning) login.address else server?.pairingUrl.orEmpty()
     val failed = login.state in listOf("error", "cancelled", "expired")
-    Column(modifier.height(454.dp).glass(RoundedCornerShape(24.dp), White.copy(.08f))
-        .padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
-        Label(if (scanning) "夸克扫码登录" else "手机管理台", size = 27, bold = true)
-        if (code.isNotBlank()) {
-            val bitmap = remember(code) { qrBitmap(code).asImageBitmap() }
-            Image(bitmap, if (scanning) "夸克登录二维码" else "管理台配对二维码",
-                Modifier.size(220.dp).clip(RoundedCornerShape(16.dp)).background(White).padding(7.dp),
-                filterQuality = FilterQuality.None)
-        }
-        if (scanning) {
-            Label(login.message, size = 17, lines = 2, color = Jade)
-            Label("请保持此页开启，电视会自动完成登录", size = 15, color = Soft)
-        } else {
-            if (server != null) Label(server.url, size = 17, font = FontFamily.Monospace)
-            else Label("请检查家庭网络及端口 8765", size = 17, color = Gold)
-            when {
-                failed -> Label(login.message + if (login.code.isBlank()) "" else "（" + login.code + "）",
-                    size = 16, color = Gold, lines = 2)
-                login.state == "success" -> Label("登录成功！请扫码管理网盘目录", size = 17, color = Jade)
-                server != null -> Badge("扫码管理 · 离开设置即关闭", dot = Jade, size = 15,
-                    background = Jade.copy(.09f), color = Jade)
+    Column(modifier.background(Color.White.copy(.055f), RoundedCornerShape(26.dp))
+        .topLight(26.dp, .75.dp, .16f).padding(vertical = 24.dp, horizontal = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+        Label(if (login.scanning) "夸克扫码登录" else "手机管理台", type = Type.Page, size = 25, weight = FontWeight.Bold)
+        Label(if (login.scanning) "请用夸克 App 扫码并确认" else "扫码管理片单与设备配置", type = Type.Body, size = 14)
+        Spacer(Modifier.height(2.dp))
+        Crossfade(code, Modifier.size(196.dp), tween(200), label = "pairing") { address ->
+            if (address.isNotBlank()) {
+                val bitmap = remember(address) { qrBitmap(address).asImageBitmap() }
+                val shape = RoundedCornerShape(17.dp)
+                Image(bitmap, if (login.scanning) "夸克登录二维码" else "管理台配对二维码",
+                    Modifier.fillMaxSize().softShadow(17.dp, 12.dp).clip(shape).background(Color.White).padding(6.dp),
+                    filterQuality = FilterQuality.None)
             }
         }
-        Badge(nickname?.let { "已登录 · " + it } ?: "夸克未登录", size = 14, background = White.copy(.08f),
-            color = if (nickname == null) Soft else Jade)
+        if (login.scanning) {
+            Label(login.message, lines = 2, color = TextPrimary)
+            Label("请保持此页开启，电视会自动完成登录", type = Type.Meta)
+        } else {
+            if (server != null) Label(server.url, size = 14, mono = true)
+            else Label("请检查家庭网络及端口 8765", size = 16, color = CinemaGold)
+            when {
+                failed -> Label(login.message + if (login.code.isBlank()) "" else "（" + login.code + "）",
+                    size = 15, color = CinemaGold, lines = 2)
+                login.state == "success" -> Label("登录成功，请扫码管理网盘目录", type = Type.Meta)
+                server != null -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Status("离开设置页自动关闭", dot = true)
+                    Status(if (nickname != null) "夸克已登录" else "夸克未登录")
+                }
+            }
+        }
+        if (server == null || login.scanning || failed || login.state == "success")
+            Status(if (nickname != null) "夸克已登录" else "夸克未登录")
     }
 }
 
-@Composable private fun SettingsRow(title: String, status: String = "", initial: Boolean = false, click: () -> Unit) {
-    GlassControl(click, Modifier.width(420.dp).height(56.dp), initial = initial, row = true) { ink ->
-        Row(Modifier.fillMaxWidth().padding(horizontal = 19.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Label(title, Modifier.weight(1f), size = 20, color = ink)
-            if (status.isNotEmpty()) {
-                Label(status, Modifier.background(ink.copy(.12f), CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
-                    size = 15, color = ink)
-            } else Label("›", size = 27, color = ink.copy(.78f))
+@Composable private fun Status(text: String, dot: Boolean = false) {
+    Row(Modifier.background(Color.White.copy(.11f), CircleShape).padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (dot) Dot(OperaGreen, 5.dp)
+        Label(text, type = Type.Badge, size = 11)
+    }
+}
+
+@Composable private fun SettingsRow(
+    icon: Symbol, title: String, status: String = "", initial: Boolean = false, click: () -> Unit
+) {
+    Control(click, Modifier.fillMaxWidth().height(48.dp), initial = initial, row = true) { ink, active ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 17.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            Glyph(icon, 17.dp, tint = ink)
+            Label(title, Modifier.weight(1f), size = 15, color = ink,
+                weight = if (active) FontWeight.Bold else FontWeight.Medium)
+            if (status.isNotEmpty()) Label(status, type = Type.Meta, color = if (active) Color(0xff3a3f4a) else ink.copy(.56f))
+            else Glyph(Symbol.Right, 16.dp, tint = ink.copy(.7f))
         }
     }
 }
 
 @Composable private fun DiagnosticsScreen(values: Map<String, Any>, back: () -> Unit) {
-    Column(Modifier.width(620.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Label("本机诊断信息", size = 28, bold = true)
-        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp))
-            .padding(horizontal = 24.dp, vertical = 9.dp)) {
+    Column(Modifier.width(640.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Label("本机诊断信息", type = Type.Page)
+        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 24.dp, vertical = 9.dp)) {
             values.entries.forEachIndexed { index, entry ->
-                if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(White.copy(.13f)))
-                Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label(entry.key, Modifier.width(124.dp), size = 16, color = Soft)
-                    Label(entry.value.toString(), Modifier.weight(1f), size = 16, lines = 3)
+                if (index > 0) Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(.16f)))
+                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Label(entry.key, Modifier.width(98.dp), Type.Meta)
+                    Label(entry.value.toString(), Modifier.weight(1f), size = 14, mono = true, lines = 3)
                 }
             }
         }
-        Chip("返回设置", Modifier.width(174.dp), initial = true, click = back)
+        Pill("返回设置", icon = Symbol.Left, initial = true, click = back)
     }
 }

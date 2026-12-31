@@ -2,16 +2,18 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Package audit](docs/PACKAGE_AUDIT_GUIDE.md)
 
-A three-card Android TV launcher for families who want to watch TV, return to an opera, or pick up a series with a remote. The Chinese interface uses an Apple TV Top Shelf–inspired row of posters above the three entrances. The TV plays files directly from Quark Cloud Drive. No NAS, Docker container, or companion server is required.
+A three-card Android TV launcher for families who want to watch TV, return to an opera, or pick up a series with a remote. The home screen shows up to three playable previews above the focused library and keeps TV input one click away. The TV plays files directly from Quark Cloud Drive. No NAS, Docker container, or companion server is required.
 
 | Remote action | What happens |
 | --- | --- |
 | **看电视** · Red | Switches to the chosen HDMI input. Cold-boot switching is optional. HOME returns to the launcher. |
 | **看潮剧** · Green | Opens a large-type Chaoshan Opera library with a prominent resume card, pinned titles and multi-part folders. Press Green again in the hub to resume. |
 | **夸克追剧** · Yellow | Browses movies and grouped episodes, including 4K and HDR labels, playback history and external subtitles. |
-| Up twice from the dock, then hold OK for 3 seconds | Opens **设置** for Quark login, mobile pairing, diagnostics, Sony settings and the installed apps list. |
+| Press Up to reach the gear (via previews if present), then hold OK for 3 seconds | Opens **设置** for Quark login, mobile pairing, diagnostics, Sony settings and the installed apps list. |
 
-Public poster suggestions help with browsing. Playback requires your own files. The color shortcuts are configurable. Some remotes reserve these keys for the system.
+In v1.1.0, the dock uses raised white icons on blue, red and purple gradients. Folders without a video preview use a layered sky-blue folder icon. The dots below the dock indicate the remote shortcuts.
+
+When a library is empty, its page shows the last sync status and a refresh button. Press Down from the dock to browse your synced library. The color shortcuts are configurable. Some remotes reserve these keys for the system.
 
 ## Compatibility
 
@@ -27,7 +29,7 @@ HDR, Dolby Vision and audio format support depend on the device, display, file a
 Install JDK 17, Android SDK Platform 34, Build Tools 34.0.0 and platform-tools. Set `ANDROID_HOME` to your SDK or set `sdk.dir` in an untracked `local.properties`. Use Bash and Python 3 for the deployment tools.
 
 ```sh
-./gradlew clean testDebugUnitTest assembleRelease lintDebug
+./gradlew test lint lintRelease assembleRelease
 for script in scripts/*.sh; do bash -n "$script" || exit 1; done
 python3 scripts/test_safety.py
 ```
@@ -75,8 +77,8 @@ This restores the recorded HOME, accessibility settings and any package override
 
 The console uses plain HTTP on the local network. Anyone who can see the pairing code can use it during that session. The code expires when Settings closes. Never expose ADB or the console to the internet. Prefer QR login over pasting a cookie. Android Keystore protects the encryption key for stored credentials. Local catalog data, watch history, snapshots and exported settings can still be sensitive.
 
-The app requests public recommendations from Douban and can query TMDB when configured. Artwork uses a separate HTTP client. Report issues with synthetic examples only. Remove addresses, QR codes, identifiers, account details, filenames, logs and signed links before sharing.
+The app can query TMDB for your synced movies and series when configured. Artwork uses a separate HTTP client. Report issues with synthetic examples only. Remove addresses, QR codes, identifiers, account details, filenames, logs and signed links before sharing.
 
-This independent project is unaffiliated with Sony, Apple, Quark, Douban and TMDB. Use authorized accounts and only content you own or have permission to play. The community integrations use web APIs that can change or stop working. Membership and provider terms apply. The project supplies no media, subscriptions or credentials.
+This independent project is unaffiliated with Sony, Apple, Quark and TMDB. Use authorized accounts and only content you own or have permission to play. The community integrations use web APIs that can change or stop working. Membership and provider terms apply. The project supplies no media, subscriptions or credentials.
 
 [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

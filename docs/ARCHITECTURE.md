@@ -4,7 +4,7 @@
 
 ## Following a remote key
 
-`MainActivity` handles HOME and Leanback launches. Its Compose navigation stack owns the current hub, detail page, player and Settings. D-pad focus moves from the three home cards to the poster row and onward to Settings. Holding OK for three seconds unlocks Settings. The opening release is consumed so it cannot activate the first action accidentally.
+`MainActivity` handles HOME and Leanback launches. Its Compose navigation stack owns the current hub, detail page, player and Settings. Up moves from the three dock tiles through any local previews to Settings. Down opens the library shelves when there are synced videos. Holding OK for three seconds unlocks Settings. The opening release is consumed so it cannot activate the first action accidentally.
 
 `RemoteShortcutAccessibilityService` filters configured color keys and their matching releases. It does not retrieve window contents. Unmapped keys, HOME, Back, volume and the D-pad remain available to Android. Firmware may consume a key before the service sees it.
 
@@ -17,7 +17,11 @@ The preferred launch uses a passthrough channel URI. A configured Sony local con
 1. The TV manages Quark QR authorization, polls until completion or timeout and verifies access. Closing Settings cancels the session. The mobile page only needs to read the current state.
 2. The sync repository walks configured roots. A successful scan replaces the Room file index transactionally. History and opera overrides use separate tables. Episode parsing, title cleanup and grouping run off the UI thread. Optional TMDB enrichment applies to cinema.
 3. Media3 requests a fresh direct URL, or an HLS transcode for older formats. The Quark client updates matching cookies and restricts them to trusted hosts. On HTTP 401, 403 or 410 the player can refresh a stream twice, retaining position. Matching SRT, ASS and VTT siblings can accompany a video.
-4. The player saves positions in milliseconds during playback and on pause or exit. Large files stream directly to the device. Coil downsamples images, and a separate client strips authorization and cookies from public artwork requests. The home shelf uses a six-hour recommendations cache and local fallback artwork.
+4. The player saves positions in milliseconds during playback and on pause or exit. Large files stream directly to the device. Coil downsamples images, and a separate client strips authorization and cookies from public artwork requests and CDN redirects. Only direct HTTPS GETs to the drive's three video still endpoints matching the current index can use the scoped drive session. Their disk cache is disabled. The home shelf uses only synced videos. The existing thumbnail column stores ordered HTTPS alternatives separated by newlines, so older single-URL rows remain usable. Folder previews use visible descendant videos.
+
+The launcher keeps three 640 × 360 WebP tiles decoded while the activity is alive. In v1.1.0, each tile includes its gradient and raised white icon. A fourth WebP supplies the layered blue folder artwork when no video preview is available. All four live in `drawable-nodpi`.
+
+Up to three playable previews sit above the dock. The launcher samples backdrops to 960 × 540 and composites the gradients off the main thread. During focus changes, one image fades in after 140 ms. The hubs and the detail fallback share two precomputed gradient backgrounds. Focus shadows are quarter-resolution rounded textures with animated opacity.
 
 ## Settings and network boundary
 

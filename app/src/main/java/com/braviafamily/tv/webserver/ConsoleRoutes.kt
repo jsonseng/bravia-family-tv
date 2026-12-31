@@ -10,6 +10,8 @@ import com.google.gson.*
 import kotlinx.coroutines.runBlocking
 import java.security.MessageDigest
 
+private const val VALIDATE_TMDB = "/api/tmdb/validate"
+
 data class Backup(val version: Int, val settings: Settings, val history: List<Watch>, val overrides: List<Curation>) {
     fun validate(): Backup {
         require(version == 1)
@@ -65,9 +67,9 @@ class ConsoleRoutes(private val actions: ConsoleActions, private val origin: Str
                     actions.edit(value)
                     true
                 }
-                "/api/settings", "/api/test" -> {
+                "/api/settings", VALIDATE_TMDB -> {
                     actions.configure(gson.fromJson(input["settings"], Settings::class.java).checked(),
-                        input.str("key").trim(), input.str("psk").trim(), path.endsWith("test"))
+                        input.str("key").trim(), input.str("psk").trim(), path == VALIDATE_TMDB)
                     true
                 }
                 "/api/backup" -> actions.export()

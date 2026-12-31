@@ -32,6 +32,9 @@ data class Attempt(val quality: String, val position: Long, val play: Boolean, v
     }
 }
 
+fun resumePosition(previous: Watch?, restart: Boolean) =
+    previous?.takeUnless { it.ended || restart }?.position ?: 0L
+
 fun subtitles(video: Entry, files: List<Entry>) = files.filter {
     val prefix = video.name.substringBeforeLast('.')
     val base = it.name.substringBeforeLast('.')
@@ -40,10 +43,10 @@ fun subtitles(video: Entry, files: List<Entry>) = files.filter {
 }
 
 @OptIn(UnstableApi::class)
-class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.Listener {
+class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Boolean = false) : Player.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val previous = app.repo.catalog.value.watches[video.fid]
-    private var attempt = Attempt(initialQuality(video.name), previous?.takeUnless { it.ended }?.position ?: 0, true)
+    private var attempt = Attempt(initialQuality(video.name), resumePosition(previous, restart), true)
     private var loading: Job? = null
     private var loaded = false
     val player = ExoPlayer.Builder(app)
@@ -56,7 +59,11 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.List
     var ended by mutableStateOf(false)
     var playing by mutableStateOf(false)
     var status by mutableStateOf("")
+    var failed by mutableStateOf(false)
+        private set
     var quality by mutableStateOf("")
+    var mode by mutableStateOf(attempt.quality)
+        private set
     var tracks by mutableStateOf(Tracks.EMPTY)
     private var foreground = true
     private var wanted = true
@@ -76,6 +83,8 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.List
     private fun prepare(next: Attempt) {
         loading?.cancel()
         attempt = next
+        mode = next.quality
+        failed = false
         position = next.position
         wanted = next.play
         loaded = false
@@ -102,7 +111,7 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.List
                         .apply { if (next.quality != "direct") setMimeType(MimeTypes.APPLICATION_M3U8) }
                         .build() to stream.quality
                 }
-                quality = if (label == "direct") "原画" else "云转码 " + label
+                quality = if (label == "direct") "原画直连" else "云转码 " + label
                 player.setMediaItem(item, position)
                 player.playWhenReady = foreground && wanted
                 loaded = true
@@ -111,7 +120,8 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.List
                 throw cancelled
             } catch (_: Exception) {
                 report("prepare-failed", position)
-                status = "暂时无法播放，请检查夸克登录或按下键切换清晰度"
+                failed = true
+                status = "暂时无法播放，请检查夸克登录或切换画质"
             }
         }
     }
@@ -124,7 +134,10 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry) : Player.List
         tick()
         val recovery = attempt.copy(position = position, play = wanted).recover(statusCode, unsupported)
         if (recovery != null) prepare(recovery)
-        else status = "播放中断，按下键选择清晰度或按确认重试"
+        else {
+            failed = true
+            status = "播放中断，请重试或切换画质"
+        }
     }
 
     override fun onTracksChanged(tracks: Tracks) {

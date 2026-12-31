@@ -1,109 +1,116 @@
 package com.braviafamily.tv.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.braviafamily.tv.data.db.OPERA
+import androidx.compose.foundation.shape.CircleShape
+import com.braviafamily.tv.data.db.*
 import com.braviafamily.tv.data.repository.*
+import com.braviafamily.tv.ui.theme.*
 
-private val dyes = listOf(0xff892d29, 0xff18504a, 0xff80421e, 0xff58334c, 0xff2d4259)
-private val gilt = Color(0xffffe5aa)
+private val palettes = listOf(
+    Triple(0xff2b1419, 0xff120c10, 0xffd47454), Triple(0xff12262b, 0xff0c1218, 0xff489e96),
+    Triple(0xff1a1d31, 0xff0d0f19, 0xff7680d8), Triple(0xff2a211b, 0xff120f0e, 0xffbd8650)
+)
 
-@Composable private fun Playbill(art: Art, item: Spotlight, index: Int) {
-    val tone = Color(dyes[index % dyes.size])
-    val opera = art == Art.Opera
-    val gold = if (opera) gilt else White
-    Photo(art, alignment = BiasAlignment(if (opera) .06f + index % 5 * .22f else index % 5 * .46f - .8f, 0f))
-    Box(Modifier.fillMaxSize().background(Brush.linearGradient(
-        listOf(tone.copy(.56f), tone.copy(.22f), Night.copy(.84f))))) {
-        if (opera) {
-            Box(Modifier.fillMaxSize().padding(6.dp).border(1.dp, gilt.copy(.45f), RoundedCornerShape(10.dp)))
+fun Modifier.artworkFill(title: String) = drawWithCache {
+    val (light, dark, accent) = palettes[Math.floorMod(title.hashCode(), palettes.size)]
+    val base = Brush.linearGradient(listOf(Color(light), Color(dark)),
+        end = Offset(size.width * .7f, size.height))
+    val glow = Brush.radialGradient(listOf(Color(accent).copy(.32f), Color.Transparent),
+        Offset(size.width * .75f, size.height * .24f), size.maxDimension * .60f)
+    onDrawBehind { drawRect(base); drawRect(glow) }
+}
+
+val bottomScrim = Brush.verticalGradient(.28f to Color.Transparent, 1f to Color.Black.copy(.74f))
+
+@Composable fun Artwork(title: String, category: String, source: String, portrait: Boolean = false,
+                        caption: Boolean = true) {
+    Box(Modifier.fillMaxSize().artworkFill(title)) {
+        if (caption) Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 14.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Label(category, type = Type.Badge, fontSp = 10.5f, color = Color.White.copy(.54f), spacing = .8f)
+            Label(title, size = if (portrait) 20 else 18, weight = FontWeight.SemiBold,
+                lines = if (portrait) 4 else 2, color = Color.White.copy(.92f), spacing = -.2f)
         }
-        Column(Modifier.align(Alignment.Center).padding(bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            item.title.take(4).forEach {
-                Label(it.toString(), size = 22, color = gold, bold = true, shadow = true, font = FontFamily.Serif)
-            }
-        }
+        RemotePhoto(source, if (portrait) Slot.Portrait else Slot.Landscape)
     }
 }
 
-// The focus target outside Crossfade stays mounted even if a network response replaces a placeholder.
-@Composable fun TopPoster(item: Spotlight, art: Art, index: Int, modifier: Modifier,
-                          focus: () -> Unit, click: () -> Unit) {
-    var active by remember { mutableStateOf(false) }
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        PosterFrame(click, Modifier.fillMaxWidth().aspectRatio(2f / 3f), radius = 14.dp, dim = .03f,
-            onFocus = { active = it; if (it) focus() }) {
-            Crossfade(art to item, Modifier.fillMaxSize(), tween(420), label = "top-poster") { (base, poster) ->
-                Box(Modifier.fillMaxSize()) {
-                    var unavailable by remember(poster.cover) { mutableStateOf(false) }
-                    if (poster.cover.isBlank() || unavailable) Playbill(base, poster, index)
-                    else {
-                        Photo(base)
-                        RemotePhoto(poster.cover, failed = { unavailable = true })
-                    }
-                    if (poster.rating.isNotBlank()) {
-                        Label("★ " + poster.rating, Modifier.align(Alignment.TopEnd).padding(6.dp)
-                            .background(Ink.copy(.82f), CircleShape).padding(horizontal = 7.dp, vertical = 3.dp),
-                            size = 12, color = gilt, bold = true)
-                    }
-                    if (poster.badge.isNotBlank()) {
-                        Label(poster.badge, Modifier.align(Alignment.BottomCenter).padding(6.dp)
-                            .background(Ink.copy(.78f), CircleShape).padding(horizontal = 7.dp, vertical = 3.dp),
-                            size = 12, color = if (base == Art.Opera) gilt else White)
-                    }
-                    poster.show?.recent?.let {
-                        Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp)) {
-                            Progress(it.percent() / 100f, White, 4.dp)
-                        }
-                    }
-                }
-            }
-        }
-        Crossfade(item.title, animationSpec = tween(420), label = "top-caption") {
-            Label(it, Modifier.padding(top = 9.dp), size = 15, color = if (active) White else White.copy(.9f),
-                bold = active, shadow = true)
-        }
-    }
+internal fun Show.compactMeta(): String {
+    recent?.let { return if (it.ended) "已看完" else "已看 ${it.percent()}%" }
+    val quality = tags.firstOrNull { it == "4K" || it == "1080P" }
+    return listOfNotNull(if (episodes.size > 1) "${episodes.size} 集" else null, quality)
+        .joinToString(" · ").ifBlank { resume.duration.takeIf { it > 0 }?.let(::clock).orEmpty() }
 }
 
-@Composable fun LibraryPoster(item: Spotlight, modifier: Modifier, initial: Boolean = false,
-                              portrait: Boolean = false, focus: () -> Unit = {}, click: () -> Unit) {
-    val show = item.show ?: return
+@Composable fun BoxScope.WatchProgress(watch: Watch?) {
+    if (watch != null) Progress(watch.percent()/100f,
+        Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 9.dp), 3.dp)
+}
+
+@Composable fun LibraryPoster(
+    item: Spotlight, modifier: Modifier, initial: Boolean = false, portrait: Boolean = false,
+    resume: Boolean = false, compact: Boolean = false, focus: () -> Unit = {}, click: () -> Unit
+) {
+    val show = item.show
     val opera = show.resume.kind == OPERA
-    Column(modifier) {
-        PosterFrame(click, Modifier.fillMaxWidth().aspectRatio(if (portrait) 2f / 3f else 16f / 9f),
-            initial, dim = .09f, onFocus = { if (it) focus() }) {
-            Photo(if (opera) Art.Opera else Art.Cinema)
-            RemotePhoto(if (portrait) item.cover else item.scene, landscape = !portrait)
+    val meta = if (compact) show.compactMeta() else listOfNotNull(item.movie?.year?.takeIf(String::isNotBlank),
+        show.subtitle().takeIf(String::isNotBlank)).joinToString("   ·   ")
+    val picture: @Composable BoxScope.() -> Unit = {
+        Artwork(show.title, if (opera) "潮剧" else "影院", if (portrait) item.cover else item.scene, portrait, caption = !resume)
+        if (resume) {
             Box(Modifier.matchParentSize().background(bottomScrim))
+            Label(show.title, Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 12.dp, bottom = 19.dp))
+        } else if (opera) {
             Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (opera) {
-                    if (show.pinned) Badge("置顶")
-                    val duration = show.recent?.duration ?: show.resume.duration
-                    if (duration > 0L) Badge(clock(duration))
-                    else if (show.episodes.size > 1) Badge("共 " + show.episodes.size + " 集")
-                } else show.tags.take(3).forEach { Badge(it, size = 12) }
+                if (show.pinned) Badge("置顶", icon = Symbol.Star)
+                if (show.episodes.size > 1) Badge("${show.episodes.size} 集")
             }
-            if (!portrait) Label(show.title, Modifier.align(Alignment.BottomStart).padding(15.dp),
-                size = if (opera) 24 else 20, lines = 2, bold = true, shadow = true)
-            show.recent?.let {
-                Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 5.dp)) {
-                    Progress(it.percent() / 100f, White, 4.dp)
-                }
+        } else if (!item.movie?.rating.isNullOrBlank()) {
+            Badge(item.movie!!.rating, icon = Symbol.Star, modifier = Modifier.align(Alignment.TopEnd).padding(9.dp))
+        }
+        WatchProgress(show.recent)
+    }
+    if (resume) TvOsCard(click, modifier.aspectRatio(16f / 9), initial, focus = { if (it) focus() }, content = picture)
+    else TitledCard(show.title, click, modifier, meta, initial, portrait = portrait, focus = focus, content = picture)
+}
+
+@Composable fun ResumeHero(show: Show, initial: Boolean, click: () -> Unit) {
+    val watch = show.recent ?: return
+    val dark = Color(0xff11131c)
+    var active by remember { mutableStateOf(false) }
+    TvOsCard(click, Modifier.fillMaxWidth().height(186.dp), initial, Lift.Wide, 22.dp, {
+        active = it
+    }) {
+        Box(Modifier.matchParentSize().background(dark))
+        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.64f).artworkFill(show.title)) {
+            RemotePhoto(artwork(show.resume.thumbnail, show.thumbnail), Slot.Hero)
+        }
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            0f to dark, .42f to dark.copy(.92f), .72f to Color.Transparent)))
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 32.dp).widthIn(max = 420.dp)) {
+            Label("继续观看", type = Type.Badge, size = 12, spacing = .4f, color = Color.White.copy(.62f))
+            Label(show.title, Modifier.padding(top = 3.dp), type = Type.Page, size = 26,
+                weight = FontWeight.Bold, color = Color.White)
+            val episode = if (show.episodes.size > 1) episodeLabel(show.resume) else null
+            val time = clock(watch.position) + " / " + clock(watch.duration)
+            Label(listOfNotNull(episode, show.tags.firstOrNull(), time).joinToString("  ·  "),
+                Modifier.padding(top = 4.dp), type = Type.Meta, size = 13, color = Color.White.copy(.72f))
+            Progress(watch.percent()/100f, Modifier.padding(top = 10.dp).width(220.dp))
+            val ink = if (active) FocusInk else TextPrimary
+            Row(Modifier.padding(top = 14.dp).background(if (active) FocusPillSurface else Color.White.copy(.16f), CircleShape)
+                .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Glyph(Symbol.Play, 14.dp, tint = ink)
+                Label("继续观看", color = ink, size = 14, weight = FontWeight.Bold)
             }
         }
-        if (portrait) Label(show.title, Modifier.height(68.dp).padding(top = 12.dp),
-            size = 20, lines = 2, bold = true, shadow = true)
     }
 }

@@ -6,6 +6,7 @@ import com.google.gson.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -36,8 +37,13 @@ object QuarkParser {
         json.child("data").getAsJsonArray("list").map { item ->
             val f = item.asJsonObject
             val info = f.child("video_info")
-            val thumb = listOf("big_thumbnail", "thumbnail", "preview_url")
-                .map { f.str(it) }.firstOrNull { it.startsWith("https://") }.orEmpty()
+            val thumb = listOf(f, info).flatMap { source ->
+                listOf("big_thumbnail", "thumbnail", "preview_url", "preview").map { source.str(it) }
+            }.filter { raw ->
+                raw.length in 9..4096 && raw.none(Char::isISOControl) && raw.toHttpUrlOrNull()?.let {
+                    it.isHttps && it.username.isEmpty() && it.password.isEmpty()
+                } == true
+            }.distinct().joinToString("\n")
             Entry(kind, f["fid"].asString, parent, f["file_name"].asString,
                 f.str("dir") == "true" || f.str("file_type") == "0", thumb,
                 ((f.str("duration").ifBlank { info.str("duration") }).toDoubleOrNull()?.times(1000))?.toLong() ?: 0)

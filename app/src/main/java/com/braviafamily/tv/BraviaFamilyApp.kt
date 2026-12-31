@@ -13,8 +13,8 @@ import androidx.room.Room
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.memory.MemoryCache
-import com.braviafamily.tv.data.repository.Trending
 import com.braviafamily.tv.data.repository.publicImageRequest
+import com.braviafamily.tv.data.repository.isIndexedStill
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import com.braviafamily.tv.data.db.*
@@ -27,12 +27,15 @@ import kotlinx.coroutines.channels.Channel
 import java.net.Inet4Address
 
 class BraviaFamilyApp : Application(), ImageLoaderFactory {
-    val trending by lazy { Trending(this, scope) }
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache { MemoryCache.Builder(this).maxSizeBytes(16 * 1024 * 1024).build() }
         .okHttpClient {
-            OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES)
-                .addNetworkInterceptor { chain -> chain.proceed(chain.request().publicImageRequest()) }
+            OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false)
+                .addNetworkInterceptor { chain ->
+                    val image = chain.request().publicImageRequest()
+                    val indexed = image.isIndexedStill(chain.call().request().url, repo.catalog.value)
+                    chain.proceed(if (indexed) api.cookies.decorate(image) else image)
+                }
                 .build()
         }.build()
 

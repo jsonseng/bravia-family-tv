@@ -34,8 +34,9 @@ class ConsoleTest {
         }
         override fun sync(): Boolean { synced = true; return true }
         override fun edit(value: Curation) { edited = value }
+        var validated: Settings? = null
         override fun configure(settings: Settings, key: String, psk: String, test: Boolean) {
-            if (!test) config = settings
+            if (test) validated = settings else config = settings
         }
         override fun export() = Backup(1,config,listOf(Watch("a",200,500)),listOfNotNull(edited))
         override fun restore(data: Backup) { restored = data }
@@ -147,6 +148,15 @@ class ConsoleTest {
         val edit = Curation("a","自定义剧目",pinned=true)
         assertEquals(200,send("edit",gson.toJson(edit)).code)
         assertEquals(edit,fake.edited)
+    }
+    @Test fun tmdbValidationDoesNotSavePendingSettings() {
+        val original = fake.config
+        val pending = original.copy(boot = !original.boot)
+        val body = gson.toJson(mapOf("settings" to pending))
+        assertEquals(404, send("test", body).code)
+        assertEquals(200, send("tmdb/validate", body).code)
+        assertEquals(pending, fake.validated)
+        assertEquals(original, fake.config)
     }
     @Test fun configRoundTrip() {
         val s = Settings(boot=true,opera=listOf(Root("0","根目录")))

@@ -26,7 +26,7 @@ class MediaSyncRepository(
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(5000),
         emptyList<Show>() to emptyList<Show>())
 
-    val syncStatus = MutableStateFlow("尚未同步")
+    val syncStatus = MutableStateFlow(settings.lastSync.ifBlank { "尚未同步" })
     private val lock = Mutex()
     private var enrichJob: Job? = null
     private val metadata = OkHttpClient.Builder().followRedirects(false).build()
@@ -65,8 +65,9 @@ class MediaSyncRepository(
                 val files = result.values.toList()
                 check(config == settings.current.value)
                 db.replace(files)
-                syncStatus.value = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) +
+                settings.lastSync = LocalDateTime.now().format(DateTimeFormatter.ofPattern("MM-dd HH:mm")) +
                     " · 已同步 " + files.count { it.video } + " 部视频"
+                syncStatus.value = settings.lastSync
                 enrichJob?.cancel()
                 val key = settings.secret("tmdbKey")
                 if (key.isNotEmpty()) enrichJob = scope.launch(Dispatchers.IO) {

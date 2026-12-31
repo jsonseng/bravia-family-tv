@@ -47,6 +47,10 @@ class SettingsStore(context: Context) {
     private val file = context.getSharedPreferences("family", Context.MODE_PRIVATE)
     private val gson = Gson()
     val current = MutableStateFlow(gson.fromJson(file.getString("config", null), Settings::class.java) ?: Settings())
+    var lastSync: String
+        get() = file.getString("last-sync", null).orEmpty()
+        set(value) { file.edit().putString("last-sync", value).apply() }
+
     var lastCard: Int
         get() = file.getInt("card", 0).coerceIn(0, 2)
         set(value) { file.edit().putInt("card", value).apply() }

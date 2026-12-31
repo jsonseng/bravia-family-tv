@@ -1,228 +1,206 @@
 package com.braviafamily.tv.ui
 
-import android.graphics.Bitmap
-import android.util.Log
-import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.core.*
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.focus.*
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
-import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.imageResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.SuccessResult
+import android.util.LruCache
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import coil.request.ImageRequest
+import coil.request.CachePolicy
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import coil.size.Precision
 import coil.size.Scale
-import coil.transform.Transformation
 import com.braviafamily.tv.R
-import com.braviafamily.tv.data.db.Watch
+import com.braviafamily.tv.data.db.*
+import com.braviafamily.tv.data.repository.*
+import com.braviafamily.tv.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-val Red = Color(0xffff655f)
-val Jade = Color(0xff54e0a4)
-val Gold = Color(0xffffd057)
-val Sky = Color(0xff91cfff)
-val White = Color.White
-val Soft = Color(0xffd5dce7)
-val Ink = Color(0xff0b0f17)
-val Paper = Color(0xfff5f7fa)
-val Night = Color(0xff070a10)
-
-@Composable fun Label(
-    text: String, modifier: Modifier = Modifier, size: Int = 18, color: Color = White,
-    lines: Int = 1, bold: Boolean = false, shadow: Boolean = false,
-    weight: FontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
-    font: FontFamily = FontFamily.Default
-) {
-    Text(text, modifier, color = color, style = TextStyle(fontSize = size.sp, fontFamily = font,
-        fontWeight = weight, fontFeatureSettings = "tnum", lineHeight = (size * 1.28).sp,
-        lineBreak = if (lines == 2 && bold) LineBreak.Heading else LineBreak.Simple,
-        shadow = if (shadow) Shadow(Color.Black.copy(.62f), Offset(0f, 3f), 10f) else null),
-        maxLines = lines, overflow = TextOverflow.Ellipsis)
-}
 
 enum class Art(val res: Int) {
     Live(R.drawable.hero_live_tv), Opera(R.drawable.hero_chaoshan_opera), Cinema(R.drawable.hero_quark_cinema)
 }
 
+internal val LocalTiles = staticCompositionLocalOf<Map<Art, ImageBitmap>> { emptyMap() }
+private val LocalAtmospheres = staticCompositionLocalOf<Map<Boolean, ImageBitmap>> { emptyMap() }
 private val LocalPhotos = staticCompositionLocalOf<Map<Art, ImageBitmap>> { emptyMap() }
 
-// One copy of each nodpi bitmap shared by backdrop, dock and poster fallbacks (10.55 MiB in ARGB).
 @Composable fun WithPhotos(content: @Composable () -> Unit) {
     val resources = LocalContext.current.resources
+    // Keep the exact three WebPs alive from the first composition, independent of focus changes.
+    val tiles = remember(resources) {
+        Art.entries.associateWith { art -> ImageBitmap.imageResource(resources, when (art) {
+            Art.Live -> R.drawable.tile_live_tv
+            Art.Opera -> R.drawable.tile_chaoshan_opera
+            Art.Cinema -> R.drawable.tile_quark_cinema
+        }).also { it.prepareToDraw() } }
+    }
     val photos by produceState(emptyMap<Art, ImageBitmap>(), resources) {
         value = withContext(Dispatchers.IO) {
-            Art.entries.associateWith { ImageBitmap.imageResource(resources, it.res) }
+            Art.entries.associateWith { art ->
+                // The bundled 1280 × 720 nodpi assets are sampled into the same hero slot as stills.
+                BitmapFactory.decodeResource(resources, art.res, BitmapFactory.Options().apply {
+                    inDensity = 1280
+                    inTargetDensity = Slot.Hero.width
+                    inScaled = true
+                }).asImageBitmap().let { composeBackdrop(it) }
+            }
         }
     }
-    CompositionLocalProvider(LocalPhotos provides photos, content = content)
+    val atmospheres by produceState(emptyMap<Boolean, ImageBitmap>()) {
+        value = withContext(Dispatchers.Default) { listOf(false, true).associateWith(::atmosphere) }
+    }
+    CompositionLocalProvider(LocalPhotos provides photos, LocalTiles provides tiles,
+        LocalAtmospheres provides atmospheres, content = content)
 }
 
-@Composable fun Photo(art: Art, modifier: Modifier = Modifier, alignment: Alignment = Alignment.Center) {
-    LocalPhotos.current[art]?.let {
-        Image(it, null, modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = alignment)
+// Render the design's elliptical gradients once. A low-resolution thumbnail stays on its card
+// instead of becoming a second enlarged title underneath the controls.
+private fun DrawScope.ellipse(cx: Float, cy: Float, rx: Float, ry: Float, vararg stops: Pair<Float, Color>) {
+    val center = Offset(size.width * cx, size.height * cy)
+    val radius = rx * size.width
+    scale(1f, ry * size.height / radius, center) {
+        drawCircle(Brush.radialGradient(*stops, center = center, radius = radius), radius, center)
     }
 }
 
-// Build the diffuse colour field once on Coil's worker thread. A live, full-screen RenderEffect
-// on the Sony GPU costs several frame intervals even when only the focus ring has changed.
-private object Ambient : Transformation {
-    override val cacheKey = "ambient-36-v1"
-    override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
-        var result = input
-        while (maxOf(result.width, result.height) > 36) {
-            result = Bitmap.createScaledBitmap(result, (result.width / 2).coerceAtLeast(1),
-                (result.height / 2).coerceAtLeast(1), true)
+private fun atmosphere(opera: Boolean): ImageBitmap {
+    val target = ImageBitmap(960, 540)
+    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(target), Size(960f, 540f)) {
+        val start = Offset(105f, -105f)
+        val end = Offset(855f, 645f)
+        if (opera) {
+            drawRect(Brush.linearGradient(0f to Color(0xff1a0b0e), .52f to Color(0xff3d1418),
+                .80f to Color(0xff5a221c), 1f to Color(0xff16090c), start = start, end = end))
+            drawRect(Brush.verticalGradient(0f to Color(0xff0c0608).copy(.22f), .36f to Color(0xff12080a).copy(.14f),
+                .76f to Color(0xff06070b).copy(.84f), 1f to Fade))
+            ellipse(.18f, .52f, .46f, .38f, 0f to Fade.copy(.54f), .72f to Color.Transparent)
+            ellipse(.54f, .18f, .52f, .45f, 0f to Color(0xff7a1a1c).copy(.42f), .74f to Color.Transparent)
+            ellipse(.76f, .30f, .42f, .46f, 0f to Color(0xffffba56).copy(.44f),
+                .48f to Color(0xffa8342a).copy(.28f), .76f to Color.Transparent)
+        } else {
+            drawRect(Brush.linearGradient(0f to Color(0xff0b0e1a), .55f to Color(0xff19213c),
+                .84f to Color(0xff2b274d), 1f to Color(0xff080a12), start = start, end = end))
+            drawRect(Brush.verticalGradient(0f to Color(0xff080a12).copy(.22f), .36f to Color(0xff0a0e1a).copy(.16f),
+                .76f to Color(0xff06080e).copy(.86f), 1f to Fade))
+            ellipse(.18f, .50f, .44f, .38f, 0f to Fade.copy(.55f), .74f to Color.Transparent)
+            ellipse(.72f, .26f, .58f, .48f, 0f to Color(0xff7086e8).copy(.34f),
+                .48f to Color(0xff2c3a7a).copy(.22f), .76f to Color.Transparent)
         }
-        return result
     }
+    target.prepareToDraw()
+    return target
 }
 
-@Composable fun RemotePhoto(url: String, modifier: Modifier = Modifier, landscape: Boolean = false,
-                            ambient: Boolean = false, failed: () -> Unit = {}) {
-    if (url.isBlank()) return
+@Composable fun Atmosphere(opera: Boolean) {
+    val bitmap = LocalAtmospheres.current[opera]
+    if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+}
+
+enum class Slot(val width: Int, val height: Int) {
+    Landscape(560,315), Portrait(320,480), Hero(960,540)
+}
+
+private fun photoRequest(context: Context, url: String, slot: Slot) =
+    ImageRequest.Builder(context).data(url).size(slot.width, slot.height)
+        .apply { if (url.toHttpUrlOrNull()?.driveStill() == true) diskCachePolicy(CachePolicy.DISABLED) }
+        .scale(Scale.FIT).precision(Precision.EXACT).allowHardware(false).build()
+
+@Composable fun RemotePhoto(source: String, slot: Slot = Slot.Landscape, onLoaded: () -> Unit = {}) {
+    if (source.isBlank()) return
     val context = LocalContext.current
-    val request = remember(context, url, landscape, ambient) {
-        ImageRequest.Builder(context).data(url)
-            .size(if (landscape) 960 else 300, if (landscape) 540 else 450)
-            .scale(Scale.FIT).precision(Precision.EXACT).allowHardware(false)
-            .apply { if (ambient) transformations(Ambient) }
-            .build()
-    }
-    AsyncImage(request, null, modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-        alpha = if (ambient) .52f else 1f, onError = {
-            val status = (it.result.throwable as? coil.network.HttpException)?.response?.code
-            Log.w("FamilyArt", "Artwork unavailable, status=" + (status ?: "offline or decode failure"))
-            failed()
-        })
+    val urls = remember(source) { source.lines().filter(String::isNotBlank) }
+    var index by remember(source) { mutableIntStateOf(0) }
+    val url = urls.getOrNull(index) ?: return
+    val request = remember(context, url, slot) { photoRequest(context, url, slot) }
+    AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = { onLoaded() },
+        onError = { if (urls.getOrNull(index) == url) index++ })
 }
 
-// Flatten the three gradients once, rather than redrawing several 1080p translucent layers per frame.
-private fun scrim(shade: Color): ImageBitmap {
-    val bitmap = ImageBitmap(320, 180)
-    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap),
-        androidx.compose.ui.geometry.Size(320f, 180f)) {
-        drawRect(Brush.verticalGradient(0f to Color.Black.copy(.58f), .20f to Color.Transparent))
-        drawRect(Brush.verticalGradient(.25f to Color.Transparent, .58f to Night.copy(.72f), 1f to Night.copy(.96f)))
-        drawRect(Brush.horizontalGradient(0f to Night.copy(.65f), .52f to Color.Transparent))
-        drawRect(shade)
+// Precompose the two cinematic gradients in the 960 × 540 design coordinate system.
+// Compose never animates two full-screen textures or draws the gradients during a focus lift.
+private fun composeBackdrop(source: ImageBitmap): ImageBitmap {
+    val width = Slot.Hero.width
+    val height = Slot.Hero.height
+    val target = ImageBitmap(width, height)
+    val scale = maxOf(width.toFloat() / source.width, height.toFloat() / source.height)
+    val w = (source.width * scale).roundToInt()
+    val h = (source.height * scale).roundToInt()
+    CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(target), Size(width.toFloat(), height.toFloat())) {
+        drawImage(source, dstSize = IntSize(w, h), dstOffset = IntOffset((width - w) / 2, (height - h) / 2))
+        val deep = Color(0xff06080e)
+        drawRect(Brush.verticalGradient(0f to Color.Black.copy(.20f), .24f to Color.Transparent,
+            .54f to deep.copy(.32f), .78f to deep.copy(.84f), 1f to Fade))
+        drawRect(Brush.radialGradient(listOf(Fade.copy(.54f), Color.Transparent),
+            center = Offset(180f, 260f), radius = 360f))
     }
-    return bitmap
+    target.prepareToDraw()
+    return target
 }
 
-@Composable fun Scene(art: Art, url: String = "", ambient: Boolean = false, shade: Color = Color.Transparent) {
-    Crossfade(art to url, Modifier.fillMaxSize().background(Night), tween(420), label = "scene") { (base, src) ->
-        Box(Modifier.fillMaxSize()) {
-            Photo(base)
-            RemotePhoto(src, landscape = true, ambient = ambient)
+@Composable fun Scene(art: Art, url: String = "", shade: Float = 0f) {
+    val context = LocalContext.current
+    val fallback = LocalPhotos.current[art]
+    val stills = remember { LruCache<String, ImageBitmap>(2) }
+    var current by remember { mutableStateOf<ImageBitmap?>(null) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(fallback, url) {
+        if (current == null) current = fallback else delay(140)
+        val shot = url.lineSequence().filter(String::isNotBlank).firstNotNullOfOrNull { source ->
+            stills.get(source) ?: run {
+                val result = context.imageLoader.execute(photoRequest(context, source, Slot.Hero))
+                val image = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    ?: return@firstNotNullOfOrNull null
+                withContext(Dispatchers.Default) { composeBackdrop(image.asImageBitmap()) }
+                    .also { stills.put(source, it) }
+            }
+        } ?: fallback
+        if (shot != null && shot != current) {
+            fade.snapTo(.62f)
+            current = shot
         }
+        if (fade.value < 1f) fade.animateTo(1f, tween(165))
     }
-    Image(remember(shade) { scrim(shade) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-}
-
-fun Modifier.glass(shape: Shape = CircleShape, fill: Color = White.copy(.10f)) =
-    background(fill, shape).border(1.dp, White.copy(.18f), shape)
-
-@Composable fun Badge(text: String, modifier: Modifier = Modifier, dot: Color? = null, size: Int = 13,
-                      background: Color = Ink.copy(.68f), color: Color = White) {
-    Row(modifier.glass(fill = background).padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (dot != null) Box(Modifier.size(8.dp).background(dot, CircleShape))
-        Label(text, size = size, color = color)
+    Canvas(Modifier.fillMaxSize().background(CanvasDeep)) {
+        current?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+            alpha = fade.value * (1f - shade)) }
     }
 }
-
-@Composable private fun Modifier.selectableSurface(
-    initial: Boolean, onFocus: (Boolean) -> Unit, click: () -> Unit
-): Modifier {
-    val requester = remember { FocusRequester() }
-    LaunchedEffect(initial) {
-        if (initial) {
-            withFrameNanos { }
-            requester.requestFocus()
-        }
-    }
-    return focusRequester(requester).onFocusChanged { onFocus(it.isFocused) }
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = click)
-}
-
-@Composable fun GlassControl(
-    click: () -> Unit, modifier: Modifier = Modifier, initial: Boolean = false, selected: Boolean = false,
-    row: Boolean = false, onFocus: (Boolean) -> Unit = {}, content: @Composable (Color) -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    val zoom by animateFloatAsState(if (!focused) 1f else if (row) 1.03f else 1.05f, label = "control")
-    val shape = if (row) RoundedCornerShape(14.dp) else CircleShape
-    val fill = if (focused) Paper else White.copy(if (selected) .22f else .10f)
-    Box(modifier.graphicsLayer {
-        scaleX = zoom
-        scaleY = zoom
-        this.shape = shape
-        shadowElevation = if (focused) 14.dp.toPx() else 0f
-    }.glass(shape, fill).clip(shape).selectableSurface(initial, { focused = it; onFocus(it) }, click),
-        contentAlignment = Alignment.Center) { content(if (focused) Ink else White) }
-}
-
-@Composable fun Chip(text: String, modifier: Modifier = Modifier, initial: Boolean = false,
-                     selected: Boolean = false, click: () -> Unit) {
-    GlassControl(click, modifier, initial, selected) { ink ->
-        Label(text, Modifier.padding(horizontal = 17.dp, vertical = 10.dp), color = ink, bold = ink == Ink)
-    }
-}
-
-@Composable fun PosterFrame(
-    click: () -> Unit, modifier: Modifier = Modifier, initial: Boolean = false, radius: Dp = 18.dp,
-    zoom: Float = 1.07f, dim: Float = .22f, onFocus: (Boolean) -> Unit = {},
-    content: @Composable BoxScope.() -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    val lift by animateFloatAsState(if (focused) 1f else 0f,
-        spring(dampingRatio = .82f, stiffness = 400f), label = "poster")
-    val shape = RoundedCornerShape(radius)
-    Box(modifier.zIndex(if (focused) 1f else 0f).graphicsLayer {
-        scaleX = 1f + (zoom - 1f) * lift
-        scaleY = scaleX
-        translationY = -5.dp.toPx() * lift
-        this.shape = shape
-        shadowElevation = 28.dp.toPx() * lift.coerceAtLeast(0f)
-    }.border(if (focused) 2.5.dp else 1.dp, White.copy(if (focused) .94f else .14f), shape)
-        .clip(shape).background(Ink)
-        .selectableSurface(initial, { focused = it; onFocus(it) }, click)) {
-        content()
-        Box(Modifier.matchParentSize().background(if (focused)
-            Brush.verticalGradient(0f to White.copy(.24f), .28f to Color.Transparent)
-        else SolidColor(Color.Black.copy(dim))))
-    }
-}
-
-val bottomScrim = Brush.verticalGradient(.30f to Color.Transparent, 1f to Color(0xd905070c))
 
 fun clock(ms: Long): String {
     val seconds = ms.coerceAtLeast(0) / 1000
-    return "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    return if (seconds >= 3600) "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    else "%02d:%02d".format(seconds / 60, seconds % 60)
 }
+
 fun Watch.percent() = if (ended) 100 else if (duration > 0) (position * 100 / duration).coerceIn(0,100).toInt() else 0
 
-@Composable fun Progress(fraction: Float, color: Color, height: Dp = 6.dp) {
-    Box(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(White.copy(.25f))) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(color))
-    }
+fun episodeLabel(file: Entry) = MediaFilenameParser.parse(file.name).episode.ifBlank {
+    listOf("上集","中集","下集").firstOrNull { it in file.name } ?: OperaTitleCleaner.title(file.name)
 }
+
+fun Show.subtitle(): String = listOfNotNull(
+    if (episodes.size > 1) "共 ${episodes.size} 集" else null,
+    (recent?.duration ?: resume.duration).takeIf { it > 0 }?.let(::clock),
+    tags.take(2).joinToString(" · ").ifBlank { null }
+).joinToString("   ·   ")

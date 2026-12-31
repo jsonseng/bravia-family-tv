@@ -323,7 +323,7 @@ $('save').onclick=$('test').onclick=handle(async event=>{
   const settings={...state.settings,hdmi:$('hdmi').value,port:Number($('port').value),boot:$('boot').checked,
     lastFocus:$('lastFocus').checked,wakeMinutes:Number($('wake').value),tmdb:$('tmdb').value,images:$('images').value,
     keys:Array.from($('keys').querySelectorAll('select'),s=>s.value)}
-  await api(testing?'test':'settings',{settings,key:$('key').value,psk:$('psk').value})
+  await api(testing?'tmdb/validate':'settings',{settings,key:$('key').value,psk:$('psk').value})
   if(!testing){$('key').value=$('psk').value='';await refresh()}
   message(testing?'TMDB 连接正常':'已保存')
 })

@@ -1,96 +1,116 @@
 package com.braviafamily.tv
 
 import com.braviafamily.tv.data.db.*
+import com.braviafamily.tv.data.prefs.Root
+import com.braviafamily.tv.data.quark.QuarkParser
 import com.braviafamily.tv.data.repository.*
+import com.braviafamily.tv.player.resumePosition
+import com.braviafamily.tv.ui.compactMeta
+import com.google.gson.JsonParser
 import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 
 class ShowcaseTest {
-    private val url = "https://img1.doubanio.com/view/photo/s_ratio_poster/public/example.jpg"
-    private fun entry(kind: String, id: String = "1") = Entry(kind, id, "root", "剧名.mp4", thumbnail = "thumb" + id)
+    private fun entry(id: String, parent: String = "root", thumb: String = "thumb$id") =
+        Entry(OPERA, id, parent, "剧名$id.mp4", thumbnail = thumb)
+    private fun show(id: String, recent: Watch? = null, pinned: Boolean = false) =
+        Show(id, "剧名$id", listOf(entry(id)), pinned, recent, emptyList())
 
-    @Test fun parsePublicEpisodeAndRatingWithoutAssumingBothExist() {
-        val json = """{"subjects":[{"title":"正在热播","rate":"","cover":"$url","episodes_info":"更新至8集"},
-            {"title":"影片","rate":8.6,"cover":"$url","episodes_info":null}]}"""
-        val items = parseTrending(json)
-        assertEquals(2, items.size)
-        assertEquals("更新至8集", items.first().badge)
-        assertEquals("", items.first().rating)
-        assertEquals("8.6", items.last().rating)
-        assertEquals("", items.last().badge)
+    @Test fun emptyLibraryHasNoFakeEntrances() {
+        assertTrue(showcase(emptyList(), Catalog()).isEmpty())
     }
 
-    @Test fun failuresCannotBecomePosterSources() {
-        for (input in listOf("", "null", "{}", "<html>error</html>", """{"subjects":[]}""")) {
-            assertTrue(parseTrending(input).isEmpty())
+    @Test fun keepOnlyThreePlayableChoicesInResumeAndPinOrder() {
+        val list = listOf(show("1", Watch("1", 30, 30, 400, true)), show("2"), show("3"),
+            show("4", Watch("4", 2, 30, 100)), show("5", pinned = true), show("6", Watch("6", 5, 30, 300)))
+        assertEquals(listOf("6","4","5"), showcase(list, Catalog()).map { it.show.id })
+        assertEquals(listOf("6","4"), list.upNext().map { it.id })
+    }
+
+    @Test fun narrowPostersUseOneShortMetadataLine() {
+        val series = show("1").copy(episodes = listOf(entry("1"), entry("2")), tags = listOf("1080P", "HDR"))
+        assertEquals("2 集 · 1080P", series.compactMeta())
+        assertEquals("已看 68%", series.copy(recent = Watch("1", 68, 100)).compactMeta())
+        assertEquals("已看完", series.copy(recent = Watch("1", 100, 100, ended = true)).compactMeta())
+        assertEquals("", show("1").compactMeta())
+    }
+
+    @Test fun titleCollisionsDoNotChangeThePlayableFile() {
+        val list = listOf(show("a"), show("b").copy(title = "剧名a"))
+        assertEquals(listOf("a", "b"), showcase(list, Catalog()).map { it.show.resume.fid })
+    }
+
+    @Test fun movieArtIsCinemaOnlyWithSeparateVideoFallback() {
+        val opera = show("1").copy(episodes = listOf(entry("1"), entry("2")), recent = Watch("2", 5, 20))
+        val movie = Movie(opera.title, "poster", "scene", "", "", "9.1")
+        val data = Catalog(movies = mapOf(opera.title to movie))
+        assertEquals(listOf("thumb2","thumb1"), opera.spotlight(data).cover.lines())
+        val film = opera.copy(episodes = opera.episodes.map { it.copy(kind = CINEMA) })
+        assertEquals(listOf("poster","thumb2","thumb1"), film.spotlight(data).cover.lines())
+        assertEquals(listOf("scene","thumb2","thumb1","poster"), film.spotlight(data).scene.lines())
+        assertEquals("thumb1", show("1").spotlight(Catalog()).scene)
+    }
+
+    @Test fun thumbnailFallbackRejectsUnusableFields() {
+        val json = JsonParser.parseString("""{"data":{"list":[{"fid":"x","file_name":"x.mp4",
+            "big_thumbnail":"https://img.example/1","thumbnail":"https://img.example/2",
+            "preview_url":"http://img.example/3","preview":{"other":"x"},
+            "video_info":{"thumbnail":"https://img.example/2","preview_url":"https://img.example/4"}}]}}""")
+        val urls = QuarkParser.fileList(json.asJsonObject, CINEMA, "root").single().thumbnail.lines()
+        assertEquals(listOf("https://img.example/1","https://img.example/2","https://img.example/4"), urls)
+    }
+
+    @Test fun imageRequestsAreIsolatedForEveryHostAndRedirect() {
+        val poster = Request.Builder().url("https://img.example/1").header("Cookie","example")
+            .header("Authorization","example").header("Referer","example").build().publicImageRequest()
+        for (key in listOf("Cookie","Authorization","Referer")) assertNull(poster.header(key))
+    }
+
+    @Test fun onlyDirectFirstPartyIndexedThumbnailsCanUseDriveSession() {
+        val url = "https://drive-pc.quark.cn/1/clouddrive/file/video/thumbnail?fid=a"
+        fun request(value: String) = Request.Builder().url(value).build()
+        val shot = request(url)
+        val catalog = Catalog(listOf(entry("a", thumb = "https://img.example/a\n$url")))
+        assertTrue(shot.isIndexedStill(shot.url, catalog))
+        assertFalse(shot.isIndexedStill(shot.url, Catalog()))
+        assertFalse(shot.isIndexedStill(request("https://img.example").url, catalog))
+        assertFalse(shot.isIndexedStill(shot.url, Catalog(listOf(entry("a", thumb = url + "b")))))
+        for (invalid in listOf(url.replace("https:", "http:"), url.replace(".cn/", ".cn.example/"),
+            url.replace(".cn/", ".cn:444/"), url.replace("thumbnail", "download"))) {
+            val other = request(invalid)
+            assertFalse(other.isIndexedStill(other.url, Catalog(listOf(entry("x", thumb = invalid)))))
         }
-        for (unsafe in listOf("http://img1.doubanio.com/1.jpg", "https://doubanio.com.example.com/x",
-            "https://img1.doubanio.com:8080/x", "https://other.example.com/x", "file:///tmp/photo")) {
-            assertTrue(parseTrending("""{"subjects":[{"title":"片名","cover":"$unsafe"}]}""").isEmpty())
-        }
     }
 
-    @Test fun clientsNeverForwardAccountHeaders() {
-        fun forImage(link: String) = Request.Builder().url(link).header("Cookie", "example")
-            .header("Authorization", "example").header("Referer", "https://example.org/").build().publicImageRequest()
-        val poster = forImage(url)
-        assertNull(poster.header("Cookie"))
-        assertNull(poster.header("Authorization"))
-        assertEquals("https://movie.douban.com/", poster.header("Referer"))
-        assertTrue(poster.header("User-Agent")!!.startsWith("Mozilla/5.0"))
-        val unrelated = forImage("https://img1.doubanio.com.example.com/view")
-        assertNull(unrelated.header("Referer"))
-        assertNull(unrelated.header("Cookie"))
-        assertNull(unrelated.header("User-Agent"))
+    @Test fun directoriesPropagateVisibleStillsAndIgnoreHiddenItemsAndSubtitles() {
+        val sub = Entry(OPERA,"sub","root","剧目",true)
+        val entries = listOf(sub, entry("hidden"), entry("1","sub",""), entry("2","sub"),
+            entry("ignored").copy(name = "movie.srt"), entry("other").copy(kind = CINEMA))
+        val visible = show("2").copy(episodes = entries.slice(2..3))
+        val folders = FolderIndex(OPERA, entries, listOf(visible), listOf(Root("root","潮剧")))
+        assertEquals("thumb2", folders.cover(folders.children("").single()))
+        assertEquals("thumb2", folders.cover(sub))
+        assertEquals("1 个子目录", folders.summary("root"))
+        assertEquals("2 个视频", folders.summary("sub"))
+        assertEquals("已绑定目录   ›   潮剧   ›   剧目", folders.path("sub"))
+        assertEquals("root", folders.parent("sub"))
+        assertEquals("", folders.parent("root"))
     }
 
-    @Test fun cacheExpiresAfterSixHoursAndRejectsClockRollback() {
-        assertTrue(cacheFresh(0))
-        assertTrue(cacheFresh(21_599_999))
-        assertFalse(cacheFresh(21_600_000))
-        assertFalse(cacheFresh(-1))
+    @Test fun emptyDirectoriesAndCyclicMetadataAreBounded() {
+        val folder = Entry(OPERA,"x","x","子目录",true)
+        val folders = FolderIndex(OPERA, listOf(folder), emptyList(), listOf(Root("root","潮剧")))
+        assertEquals("空目录", folders.summary("root"))
+        assertEquals("", folders.cover(folder))
+        assertEquals("已绑定目录   ›   子目录", folders.path("x"))
     }
 
-    @Test fun fiveOfflineCardsPerEntranceWithNoInferredPlayback() {
-        for (kind in listOf("tv", OPERA, CINEMA)) {
-            val items = showcase(kind, emptyList(), Catalog(), emptyList())
-            assertEquals(5, items.map { it.title }.distinct().size)
-            assertTrue(items.all { it.show == null && it.cover.isBlank() })
-        }
-    }
-
-    @Test fun televisionAndMovieResultsAlternateAndToleratePartialOutage() {
-        val tv = listOf(Spotlight("剧一"), Spotlight("剧二"))
-        val films = listOf(Spotlight("电影"), Spotlight("剧二"), Spotlight("片二"))
-        assertEquals(listOf("剧一", "电影", "剧二", "片二"), mixedHighlights(tv, films).map { it.title })
-        assertEquals(tv, mixedHighlights(tv, emptyList()))
-        assertEquals(films, mixedHighlights(emptyList(), films))
-    }
-
-    @Test fun resumePrecedesPinsAndPublicFillNeverPollutesOpera() {
-        val pinned = Show("1", "荔镜记", listOf(entry(OPERA)), true, null, emptyList())
-        val resume = Show("2", "选段", listOf(entry(OPERA, "2"), entry(OPERA, "3")), false,
-            Watch("3", 50, 100), emptyList())
-        val movie = Movie("选段", "poster", "scene", "", "", "9.1")
-        val items = showcase(OPERA, listOf(pinned, resume), Catalog(movies = mapOf("选段" to movie)), listOf(Spotlight("电影")))
-        assertEquals(5, items.size)
-        assertEquals(listOf("选段", "荔镜记"), items.take(2).map { it.title })
-        assertEquals("thumb3", items.first().cover)
-        assertFalse(items.any { it.title == "电影" })
-        assertEquals(1, items.count { it.title == "荔镜记" })
-    }
-
-    @Test fun cinemaUsesLibraryArtAndFillDoesNotLaunchByName() {
-        val show = Show("1", "剧名", listOf(entry(CINEMA)), false, null, listOf("4K", "HDR"))
-        val movie = Movie("剧名", "poster", "scene", "", "", "8.4")
-        val items = showcase(CINEMA, listOf(show), Catalog(movies = mapOf(show.title to movie)),
-            listOf(Spotlight("剧名"), Spotlight("电影")))
-        assertSame(show, items.first().show)
-        assertEquals("poster", items.first().cover)
-        assertEquals("scene", items.first().scene)
-        assertEquals("4K · HDR", items.first().badge)
-        assertEquals("电影", items[1].title)
-        assertNull(items[1].show)
+    @Test fun restartNeverClearsTheStoredWatch() {
+        val watch = Watch("x", 3210, 4000)
+        assertEquals(0L, resumePosition(watch, true))
+        assertEquals(3210L, resumePosition(watch, false))
+        assertEquals(0L, resumePosition(watch.copy(ended = true), false))
+        assertEquals(0L, resumePosition(null, false))
     }
 }
