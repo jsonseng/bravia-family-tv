@@ -4,7 +4,7 @@ package com.braviafamily.tv.player
 
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -12,11 +12,12 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -33,17 +34,20 @@ import kotlin.math.abs
 
 private enum class Menu(val title: String, val icon: Symbol) {
     Controls("操作", Symbol.Grid), Episodes("选集", Symbol.Grid), Quality("清晰度", Symbol.Quality),
-    Audio("音轨", Symbol.Audio), Captions("字幕", Symbol.Captions)
+    Speed("倍速", Symbol.Speed), Audio("音轨", Symbol.Audio), Captions("字幕", Symbol.Captions)
 }
 
 @Composable fun PlayerScreen(app: BraviaFamilyApp, show: Show, initial: Entry, restart: Boolean, back: () -> Unit) {
     var file by remember { mutableStateOf(initial) }
     var fromStart by remember { mutableStateOf(restart) }
+    val speed = remember { SessionSpeed() }
     key(file.fid) {
-        val session = remember { Playback(app, file, fromStart) }
+        val session = remember { Playback(app, file, speed, fromStart) }
         val next = remember { show.episodes.getOrNull(show.episodes.indexOf(file) + 1) }
         val focus = remember { FocusRequester() }
         var menu by remember { mutableStateOf<Menu?>(null) }
+        var control by remember { mutableStateOf(Menu.Episodes) }
+        val wait = session.transcodingWait
         var interaction by remember { mutableIntStateOf(0) }
         var hud by remember { mutableStateOf(true) }
         var skip by remember { mutableLongStateOf(0) }
@@ -66,13 +70,14 @@ private enum class Menu(val title: String, val icon: Symbol) {
             session.visible(true)
             onPauseOrDispose { visible = false; session.visible(false) }
         }
-        LaunchedEffect(menu, prompt, session.failed) {
-            if (menu == null && !prompt && !session.failed) focus.requestFocus()
+        LaunchedEffect(menu, prompt, session.failed, wait != null) {
+            if (wait != null) menu = null
+            else if (menu == null && !prompt && !session.failed) focus.requestFocus()
         }
         LaunchedEffect(session) {
             while (true) { delay(250); session.tick() }
         }
-        LaunchedEffect(interaction) {
+        LaunchedEffect(interaction, session.playing) {
             hud = true
             delay(1200)
             skip = 0
@@ -80,16 +85,21 @@ private enum class Menu(val title: String, val icon: Symbol) {
             hud = false
         }
         LaunchedEffect(session.ended) { if (!session.ended) cancelled = false }
+        fun dismissMenu() {
+            menu = if (menu == Menu.Controls || session.failed) null else Menu.Controls
+            interaction++
+        }
         BackHandler {
-            if (menu != null) menu = null
+            if (menu != null && wait == null) dismissMenu()
             else { session.save(); back() }
         }
         Box(Modifier.fillMaxSize().background(CanvasBlack).focusRequester(focus)
             .onPreviewKeyEvent { e ->
                 val key = e.nativeKeyEvent
+                if (wait != null) return@onPreviewKeyEvent false
                 // A focused child may otherwise consume Back just to move focus to its parent.
                 if (key.keyCode == KeyEvent.KEYCODE_BACK && menu != null) {
-                    if (key.action == KeyEvent.ACTION_UP) menu = null
+                    if (key.action == KeyEvent.ACTION_UP) dismissMenu()
                     return@onPreviewKeyEvent true
                 }
                 if (menu != null || key.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -114,9 +124,10 @@ private enum class Menu(val title: String, val icon: Symbol) {
                 }
                 interaction++
                 true
-            }.focusable(enabled = menu == null && !prompt && !session.failed)) {
+            }.focusable(enabled = menu == null && !prompt && !session.failed && wait == null)) {
             Video(session)
-            if (session.status.isNotEmpty() && menu == null) PlaybackStatus(session) { menu = Menu.Quality }
+            if (wait != null) TranscodingCard(wait, back)
+            else if (session.status.isNotEmpty() && menu == null) PlaybackStatus(session) { menu = Menu.Quality }
             if (prompt && next != null) {
                 UpNext(next, Modifier.align(Alignment.BottomEnd).padding(36.dp), { select(next) }) { cancelled = true }
             } else if (hud || !session.playing || menu != null) {
@@ -124,21 +135,38 @@ private enum class Menu(val title: String, val icon: Symbol) {
                     .padding(start = 48.dp, end = 48.dp, top = if (skip == 0L) 78.dp else 40.dp, bottom = 25.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Label(show.title, Modifier.widthIn(max = 410.dp), Type.Page, size = 24)
-                        if (show.episodes.size > 1) Label(episodeLabel(file), Modifier.widthIn(max = 185.dp), Type.Meta, size = 15)
-                        if (session.quality.isNotBlank()) Badge(session.quality)
+                        Label(show.title, Modifier.widthIn(max = 380.dp), Type.Page, size = 23, weight = FontWeight.Bold)
+                        if (show.episodes.size > 1) Label(episodeLabel(file), Modifier.widthIn(max = 140.dp), Type.Meta)
+                        if (wait != null) PlayerBadge("准备中")
+                        else if (session.quality.isNotBlank()) {
+                            if (session.premium) PlayerBadge(session.quality, CinemaGold, CinemaGold.copy(.20f))
+                            else PlayerBadge(session.quality)
+                        }
+                        if (session.speed != 1f) PlayerBadge("${session.speed}x", Color(0xff70c0ff), Color(0xff0a84ff).copy(.24f))
                         if (session.tracks.isTypeSelected(C.TRACK_TYPE_TEXT)) Badge("字幕已开", icon = Symbol.Captions)
                     }
                     Timeline(session, skip)
-                    menu?.let { Drawer(it, session, show, { menu = it }, ::select) }
+                    if (wait != null) Spacer(Modifier.height(40.dp))
+                    else menu?.let { current ->
+                        Drawer(current, control, session, show, { target ->
+                            if (target != null && target != Menu.Controls) control = target
+                            menu = target
+                            interaction++
+                        }, ::select)
+                    }
                 }
             }
         }
     }
 }
 
-private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .38f to CanvasBlack.copy(.45f),
-    1f to CanvasBlack.copy(.85f))
+private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46f to CanvasBlack.copy(.48f),
+    1f to CanvasBlack.copy(.88f))
+
+@Composable private fun PlayerBadge(text: String, ink: Color = TextPrimary, fill: Color = Color.White.copy(.14f)) {
+    Label(text, Modifier.background(fill, CircleShape).topLight(11.dp, .6.dp, .22f)
+        .padding(horizontal = 9.dp, vertical = 3.dp), Type.Badge, size = 11, color = ink, weight = FontWeight.Bold)
+}
 
 @Composable private fun Video(session: Playback) {
     AndroidView(factory = { context ->
@@ -162,7 +190,7 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .38
             icon = if (skip > 0) Symbol.Forward else Symbol.Rewind,
             modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 28.dp))
     }
-    val diameter by animateDpAsState(if (skip == 0L) 10.dp else 14.dp, label = "playhead")
+    val diameter by animateDpAsState(if (skip == 0L) 12.dp else 14.dp, label = "playhead")
     Box(Modifier.fillMaxWidth().height(14.dp), contentAlignment = Alignment.Center) {
         Progress(progress, height = height)
         Canvas(Modifier.matchParentSize()) {
@@ -175,7 +203,7 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .38
         }
     }
     Box(Modifier.fillMaxWidth()) {
-        Label(clock(position), Modifier.align(Alignment.CenterStart), size = 16)
+        Label(clock(position), Modifier.align(Alignment.CenterStart), size = 13)
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Glyph(if (session.playing) Symbol.Play else Symbol.Pause, 16.dp)
@@ -186,7 +214,35 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .38
                 else -> "已暂停"
             }, type = Type.Meta, color = TextPrimary)
         }
-        Label("−" + clock(duration - position) + "   /   " + clock(duration), Modifier.align(Alignment.CenterEnd), size = 16)
+        Label("−" + clock(duration - position) + "   /   " + clock(duration), Modifier.align(Alignment.CenterEnd), size = 13)
+    }
+}
+
+@Composable private fun BoxScope.TranscodingCard(wait: TranscodingWait, back: () -> Unit) {
+    Box(Modifier.matchParentSize().background(Brush.radialGradient(
+        listOf(Color(0xff263958), Color(0xff0d1423), Color(0xff070a12)))))
+    Column(Modifier.align(Alignment.Center).offset(y = (-32).dp).width(440.dp)
+        .softShadow(24.dp, 30.dp).background(Color(0xff141720).copy(.84f), RoundedCornerShape(24.dp))
+        .topLight(24.dp, .75.dp, .22f).padding(horizontal = 28.dp, vertical = 26.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        val spin = rememberInfiniteTransition(label = "transcoding")
+        val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(950, easing = LinearEasing)),
+            label = "rotation")
+        Canvas(Modifier.size(40.dp).padding(1.5.dp)) {
+            val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
+            drawCircle(Color.White.copy(.18f), style = stroke)
+            drawArc(TextPrimary, angle, 90f, false, style = stroke)
+        }
+        Spacer(Modifier.height(14.dp))
+        Label("云端正在准备高画质", size = 18, weight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Label("新入库影片正在转码就绪，将自动开始播放（第 ${wait.attempt} 次重试）",
+            type = Type.Meta, color = TextPrimary.copy(.68f), fontSp = 12.5f, lines = 2)
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlayerPill(Option("立即重试", null, false, wait::retry), initial = true, segment = false)
+            PlayerPill(Option("返回", null, false, back), initial = false, segment = false)
+        }
     }
 }
 
@@ -227,8 +283,20 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .38
 
 private data class Option(val name: String, val icon: Symbol?, val selected: Boolean, val run: () -> Unit)
 
+@Composable private fun PlayerPill(item: Option, initial: Boolean, segment: Boolean = true) {
+    Control(item.run, Modifier.widthIn(max = 340.dp), initial, item.selected, segment = segment) { ink, active ->
+        Row(Modifier.padding(horizontal = if (segment) 13.dp else 16.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val icon = if (item.selected) Symbol.Check else item.icon
+            if (icon != null) Glyph(icon, 16.dp, tint = ink)
+            Label(item.name, size = 13, color = if (!active && segment && !item.selected) TextPrimary.copy(.84f) else ink,
+                weight = if (active) FontWeight.Bold else FontWeight.Medium)
+        }
+    }
+}
+
 @Composable private fun Drawer(
-    menu: Menu, playback: Playback, show: Show, navigate: (Menu?) -> Unit, play: (Entry) -> Unit
+    menu: Menu, control: Menu, playback: Playback, show: Show, navigate: (Menu?) -> Unit, play: (Entry) -> Unit
 ) {
     val player = playback.player
     val entries = mutableListOf<Option>()
@@ -237,7 +305,10 @@ private data class Option(val name: String, val icon: Symbol?, val selected: Boo
     }
     when (menu) {
         Menu.Controls -> {
-            Menu.entries.drop(1).forEach { action(it.title, it.icon) { navigate(it) } }
+            Menu.entries.drop(1).forEach {
+                val title = if (it == Menu.Speed && playback.speed != 1f) "${playback.speed}x 倍速" else it.title
+                action(title, it.icon) { navigate(it) }
+            }
             if (playback.video.kind != OPERA) {
                 action("跳过片头", Symbol.Forward) { playback.seek(90_000); navigate(null) }
                 val next = show.episodes.getOrNull(show.episodes.indexOf(playback.video) + 1)
@@ -247,7 +318,13 @@ private data class Option(val name: String, val icon: Symbol?, val selected: Boo
         Menu.Episodes -> show.episodes.forEach { file ->
             action(episodeLabel(file), selected = playback.video == file) { play(file) }
         }
-        Menu.Quality -> qualityNames.filterKeys { it !in listOf("low", "normal") || it == playback.mode }
+        Menu.Speed -> playbackSpeeds.forEach { speed ->
+            action(if (speed == 1f) "1.0x 正常" else "${speed}x", selected = playback.speed == speed) {
+                playback.setSpeed(speed)
+                navigate(Menu.Controls)
+            }
+        }
+        Menu.Quality -> qualityNames.filterKeys { it == "direct" || it == "auto" || it in playback.cloudQualities }
             .forEach { (mode, label) ->
             action(label, selected = playback.mode == mode) { playback.switch(mode); navigate(null) }
         }
@@ -274,14 +351,19 @@ private data class Option(val name: String, val icon: Symbol?, val selected: Boo
         }
     }
     key(menu) {
-        val selected = entries.indexOfFirst { it.selected }.coerceAtLeast(0)
-        val state = rememberLazyListState(selected)
+        val selected = if (menu == Menu.Controls) control.ordinal - 1
+            else entries.indexOfFirst { it.selected }.coerceAtLeast(0)
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            LazyRow(Modifier.glass(if (menu == Menu.Controls) CircleShape else RoundedCornerShape(20.dp)),
-                state, horizontalArrangement = Arrangement.spacedBy(5.dp), contentPadding = PaddingValues(9.dp)) {
-                itemsIndexed(entries) { i, item ->
-                    Pill(item.name, Modifier.widthIn(max = 340.dp), if (item.selected) Symbol.Check else item.icon,
-                        initial = i == selected, selected = item.selected, segment = true, click = item.run)
+            val bar = Modifier.softShadow(20.dp, 18.dp).background(Color(0xff14171e).copy(.84f), CircleShape)
+                .topLight(20.dp, .75.dp, .22f)
+            if (menu == Menu.Controls || menu == Menu.Speed || menu == Menu.Quality) {
+                Row(bar.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    entries.forEachIndexed { i, item -> PlayerPill(item, i == selected) }
+                }
+            } else {
+                LazyRow(bar, rememberLazyListState(selected), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(5.dp)) {
+                    itemsIndexed(entries) { i, item -> PlayerPill(item, i == selected) }
                 }
             }
         }

@@ -4,12 +4,14 @@ import com.braviafamily.tv.data.db.Entry
 import com.braviafamily.tv.data.prefs.Root
 import com.google.gson.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import kotlin.coroutines.resumeWithException
 
 private const val DRIVE = "https://drive-pc.quark.cn/1/clouddrive/"
 internal const val AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
@@ -17,26 +19,55 @@ private val gson = Gson()
 fun JsonObject.str(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 fun JsonObject.child(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
 
-fun OkHttpClient.json(url: String, params: Map<String, String> = emptyMap(), body: Any? = null): JsonObject {
+private fun OkHttpClient.jsonCall(url: String, params: Map<String, String>, body: Any?): Call {
     val target = url.toHttpUrl().newBuilder().apply {
         params.forEach { (k, v) -> addQueryParameter(k, v) }
     }.build()
     val req = Request.Builder().url(target).apply {
         body?.let { post(gson.toJson(it).toRequestBody("application/json".toMediaType())) }
     }.build()
-    return newCall(req).execute().use { response ->
-        if (!response.isSuccessful) {
-            // A declined original is distinct from an expired media link. Never log the body.
-            if (response.code == 400 && target.encodedPath.endsWith("/file/download")) {
-                val code = runCatching {
-                    JsonParser.parseString(response.peekBody(8192).string()).asJsonObject.str("code")
-                }.getOrNull()
-                if (code == "23018") throw DriveStatus(code)
-            }
-            throw HttpStatus(response.code)
+    return newCall(req)
+}
+
+fun OkHttpClient.json(url: String, params: Map<String, String> = emptyMap(), body: Any? = null): JsonObject =
+    jsonCall(url, params, body).execute().readJson()
+
+internal class TranscodingPending : IOException()
+
+private fun JsonObject.transcoding(): Boolean {
+    if (str("code") == "21002") return true
+    val message = str("message").ifBlank { str("msg") }.lowercase()
+    return "video is transcoding" in message || "正在转码" in message || "转码中" in message
+}
+
+private fun Response.readJson(): JsonObject = use { response ->
+    val path = response.request.url.encodedPath
+    val play = path.endsWith("/file/v2/play")
+    if (!response.isSuccessful) {
+        // A declined original is distinct from an expired media link. Never log the body.
+        if (play || response.code == 400 && path.endsWith("/file/download")) {
+            val error = runCatching {
+                JsonParser.parseString(response.peekBody(8192).string()).asJsonObject
+            }.getOrNull()
+            if (play && error?.transcoding() == true) throw TranscodingPending()
+            if (!play && error?.str("code") == "23018") throw DriveStatus("23018")
         }
-        JsonParser.parseReader(response.body!!.charStream()).asJsonObject
+        throw HttpStatus(response.code)
     }
+    JsonParser.parseReader(response.body!!.charStream()).asJsonObject.also {
+        if (play && it.transcoding()) throw TranscodingPending()
+    }
+}
+
+// A user can leave the waiting card while a retry is already on the wire.
+private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine { result ->
+    result.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = result.resumeWithException(e)
+        override fun onResponse(call: Call, response: Response) {
+            result.resumeWith(runCatching { response.readJson() })
+        }
+    })
 }
 
 data class Account(val name: String, val level: String, val used: Long, val total: Long)
@@ -44,11 +75,12 @@ data class Stream(
     val url: String, val quality: String = "direct", val format: String = "",
     val hlsType: String = "", val finish: Boolean? = null, val success: Boolean? = null
 ) {
-    val isHls get() = when (format.lowercase()) {
-        "mp4", "fmp4", "video/mp4" -> false
+    private val container get() = format.substringBefore(';').trim().lowercase()
+    internal val isMp4 get() = container.split(',').any { it.trim() in listOf("mp4", "fmp4", "video/mp4") }
+    val isHls get() = when (container) {
         "m3u8", "hls", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> true
-        else -> hlsType.lowercase() in setOf("m3u8", "hls") ||
-            url.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", true) == true
+        else -> !isMp4 && (hlsType.trim().lowercase() in setOf("m3u8", "hls") ||
+            url.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", true) == true)
     }
 }
 
@@ -107,7 +139,12 @@ object QuarkParser {
             val label = row.str("resolution").ifBlank { info.str("resolution") }.lowercase()
             if (label !in ranks) return@mapNotNull null
             Stream(url, label, field("format"), field("hls_type"), flag(field("finish")), flag(field("success")))
-        }.sortedBy { if (it.quality == quality) -1 else ranks.indexOf(it.quality) }.distinctBy { it.url }
+        }.sortedWith(compareBy<Stream> { if (it.quality == quality) -1 else ranks.indexOf(it.quality) }
+            .thenBy { when {
+                it.isMp4 -> 0
+                it.isHls -> 1
+                else -> 2
+            } }).distinctBy { it.url }
         if (streams.isEmpty()) throw IOException("暂无转码")
         return streams
     }
@@ -131,8 +168,11 @@ internal fun validateFolder(parentFid: String, name: String) {
 class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = cookies.client()) {
     private val folderWrites by lazy { http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build() }
     val account = MutableStateFlow<Account?>(null)
-    private fun drive(path: String, params: Map<String, String> = emptyMap(), body: Any? = null): JsonObject {
-        val json = http.json(DRIVE + path, mapOf("pr" to "ucpro", "fr" to "pc", "uc_param_str" to "") + params, body)
+    private val pc = mapOf("pr" to "ucpro", "fr" to "pc", "uc_param_str" to "")
+    private fun drive(path: String, params: Map<String, String> = emptyMap(), body: Any? = null) =
+        checked(http.json(DRIVE + path, pc + params, body))
+
+    private fun checked(json: JsonObject): JsonObject {
         if (json.str("status") !in listOf("", "200") || json.str("code") !in listOf("", "0")) {
             if (json.str("status") in listOf("401", "403")) account.value = null
             throw DriveStatus(json.str("code").takeUnless { it == "0" || it.isBlank() } ?: json.str("status"))
@@ -242,7 +282,10 @@ class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = coo
     fun direct(fid: String) =
         QuarkParser.direct(drive("file/download", body = mapOf("fids" to listOf(fid))))
 
-    fun cloud(fid: String, quality: String) = QuarkParser.streams(drive("file/v2/play", body = mapOf(
-        "fid" to fid, "resolutions" to "normal,high,super,2k,4k", "supports" to "m3u8"
-    )), quality)
+    suspend fun cloud(fid: String, quality: String): List<Stream> {
+        val response = http.jsonCall(DRIVE + "file/v2/play", pc, mapOf(
+            "fid" to fid, "resolutions" to "normal,high,super,2k,4k", "supports" to "fmp4,m3u8"
+        )).awaitJson()
+        return QuarkParser.streams(checked(response), quality)
+    }
 }

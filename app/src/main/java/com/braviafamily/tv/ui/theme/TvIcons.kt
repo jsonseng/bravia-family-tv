@@ -14,7 +14,7 @@ import kotlin.math.*
 
 enum class Symbol {
     TV, Opera, Cinema, Gear, Refresh, Search, Play, Pause, Left, Right, Folder, Star, Check,
-    Audio, Captions, Quality, Forward, Rewind, Wifi, Close, Clock, Grid, Info, Person
+    Audio, Captions, Quality, Speed, Forward, Rewind, Wifi, Close, Clock, Grid, Info, Person
 }
 
 @Composable fun Glyph(
@@ -114,6 +114,17 @@ private fun DrawScope.drawSymbol(icon: Symbol, ink: Color) {
             line(20f, 20f, 28f, 28f, 3f)
         }
         Symbol.Play -> triangle(7f, 16f, 19f, 11f)
+        Symbol.Speed -> {
+            wave(16f, 17f, 13f, 139f, 262f)
+            for (degrees in 180..360 step 45) {
+                val angle = degrees * PI.toFloat() / 180
+                val x = cos(angle)
+                val y = sin(angle)
+                line(16 + 8 * x, 17 + 8 * y, 16 + 10 * x, 17 + 10 * y, 1.8f)
+            }
+            circle(16f, 20f, 2.5f)
+            line(16f, 20f, 23f, 11f)
+        }
         Symbol.Pause -> { box(7f, 5f, 6f, 22f, 1.7f, true); box(19f, 5f, 6f, 22f, 1.7f, true) }
         Symbol.Left, Symbol.Right -> {
             val s = if (icon == Symbol.Right) 1 else -1

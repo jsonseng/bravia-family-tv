@@ -15,7 +15,7 @@ The dock uses raised white icons on blue, red and purple gradients. Folders with
 
 When a library is empty, its page shows the last sync status and a refresh button. Press Down from the dock to browse your synced library. The color shortcuts are configurable. Some remotes reserve these keys for the system.
 
-## Find and resume an opera in v1.2.0
+## Find and resume an opera
 
 - With at least two titles, focus the sort control under **全部潮剧** and press OK to cycle through smart order, newest additions and Chinese title order. The TV remembers your choice. Smart order puts pinned titles first, then recent watches (including finished titles), then new additions.
 - **最近看过** shows your last watch date and progress. **搜索** matches titles, episode names and original filenames. Press Down to select a result. For a multi-part title, resume picks the most recently watched unfinished episode when available.
@@ -23,7 +23,13 @@ When a library is empty, its page shows the last sync status and a refresh butto
 
 After login and folder binding, opera and cinema refresh independently. The TV checks for updates when you enter a library, open the directory tab, move up a folder or return to the app. A short cooldown limits repeat checks. Use the refresh button at any time to update the current library. Settings and the mobile console can refresh both.
 
-If the original stream is unavailable or unsupported, the player can switch to an available Quark cloud rendition. The quality badge shows the active rendition once it is ready. Available formats and resolutions depend on the file and your account.
+## Playback in v1.3.0
+
+Press Up or Down during playback to open the controls. Select **倍速** for 0.5×, 0.75×, 1×, 1.25×, 1.5× or 2×. A blue badge indicates a change from normal speed. The speed stays in effect across quality changes and episodes until you leave the player.
+
+If the original is unavailable or unsupported, the player tries Quark cloud streams. **清晰度** lists the cloud renditions returned for the video after a successful lookup. The badge pairs the active rendition with a resolution class based on the video dimensions reported by Media3. A gold badge marks a 4K or 2K rendition or a 2160p or 1440p picture. Availability depends on the file and account.
+
+When Quark is still preparing the video, the TV retries every three seconds up to eight times. Select **立即重试** to skip the delay or press Back to exit. If it still needs time, select **重试播放** later.
 
 ## Compatibility
 

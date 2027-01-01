@@ -57,7 +57,7 @@ class PlaybackPolicyTest {
 
     @Test fun badgeOnlyAppearsWhenTheCurrentStreamIsReady() {
         val cloud = QualityState("high", true)
-        assertEquals("云转码 · 高清", cloud.badge)
+        assertEquals("云端高清", cloud.badge)
         val pending = QualityState("direct")
         assertEquals("", pending.badge)
         assertEquals("原画直连", pending.copy(ready = true).badge)
