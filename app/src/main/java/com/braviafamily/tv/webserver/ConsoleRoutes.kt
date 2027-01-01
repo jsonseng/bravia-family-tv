@@ -121,7 +121,7 @@ class FamilyActions(private val app: BraviaFamilyApp, private val session: Quark
         mapOf("fid" to it.fid, "name" to it.name)
     }
     override fun createFolder(parentFid: String, name: String) = app.api.createFolder(parentFid, name)
-    override fun sync() = repo.sync()
+    override fun sync() = repo.syncAll()
     override fun edit(value: Curation) = runBlocking { db.save(value) }
 
     override fun configure(settings: Settings, key: String, psk: String, test: Boolean) {

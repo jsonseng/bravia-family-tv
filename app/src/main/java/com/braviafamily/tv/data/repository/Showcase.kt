@@ -2,6 +2,8 @@ package com.braviafamily.tv.data.repository
 
 import com.braviafamily.tv.data.db.*
 import com.braviafamily.tv.data.prefs.Root
+import java.text.Collator
+import java.util.Locale
 import okhttp3.Request
 import okhttp3.HttpUrl
 
@@ -19,11 +21,11 @@ fun Show.spotlight(data: Catalog): Spotlight {
 }
 
 fun List<Show>.featured() = sortedWith(
-    compareByDescending<Show> { it.recent?.takeUnless { w -> w.ended }?.updated ?: 0L }
+    compareByDescending<Show> { it.resumeWatch?.takeUnless { w -> w.ended }?.updated ?: 0L }
         .thenByDescending { it.pinned }
 )
 
-fun List<Show>.upNext() = filter { it.recent?.ended == false }.sortedByDescending { it.recent?.updated }
+fun List<Show>.upNext() = filter { it.resumeWatch?.ended == false }.sortedByDescending { it.resumeWatch?.updated }
 
 const val PREVIEW_LIMIT = 3
 
@@ -36,7 +38,11 @@ class FolderIndex(private val kind: String, items: List<Entry>, shows: List<Show
     private val folders = items.filter { it.kind == kind && it.folder }.associateBy { it.fid }
     private val bound = roots.associateBy { it.fid }
     val files = buildMap { shows.forEach { show -> show.episodes.forEach { put(it.fid, show) } } }
-    private val groups = items.filter { it.kind == kind && (it.folder || it.fid in files) }.groupBy { it.parent }
+    private val names = Collator.getInstance(Locale.CHINA)
+    private val order = compareByDescending<Entry> { it.folder }
+        .thenComparator { a, b -> names.compare(a.name, b.name) }.thenBy { it.fid }
+    private val groups = items.filter { it.kind == kind && (it.folder || it.fid in files) }
+        .groupBy { it.parent }.mapValues { it.value.sortedWith(order) }
     private val covers = mutableMapOf<String, String>()
 
     init {
@@ -53,7 +59,7 @@ class FolderIndex(private val kind: String, items: List<Entry>, shows: List<Show
         }
     }
 
-    fun children(folder: String) = if (folder.isEmpty()) bound.values.map { Entry(kind, it.fid, "", it.name, true) }
+    fun children(folder: String) = if (folder.isEmpty()) bound.values.map { Entry(kind, it.fid, "", it.name, true) }.sortedWith(order)
         else groups[folder].orEmpty()
 
     fun parent(id: String) = if (id in bound) "" else folders[id]?.parent.orEmpty()
@@ -65,6 +71,16 @@ class FolderIndex(private val kind: String, items: List<Entry>, shows: List<Show
         return listOfNotNull(if (dirs > 0) "$dirs 个子目录" else null,
             if (rows.size > dirs) "${rows.size - dirs} 个视频" else null).joinToString(" · ")
     }
+    fun lineage(id: String): List<String> {
+        val result = linkedSetOf<String>()
+        var node = id
+        while (node.isNotEmpty() && result.add(node)) {
+            if (node in bound) return result.toList()
+            node = parent(node)
+        }
+        return emptyList()
+    }
+
     fun path(id: String): String {
         val seen = mutableSetOf<String>()
         val names = mutableListOf<String>()

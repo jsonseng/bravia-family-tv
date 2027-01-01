@@ -42,7 +42,8 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val settings by lazy { SettingsStore(this) }
     val hdmi by lazy { HdmiInputSwitcher(this) }
-    private val db by lazy { Room.databaseBuilder(this, FamilyDatabase::class.java, "family.db").build().library() }
+    private val db by lazy { Room.databaseBuilder(this, FamilyDatabase::class.java, "family.db")
+        .addMigrations(MIGRATION_1_2).build().library() }
     val api by lazy {
         QuarkApiClient(QuarkCookieStore(settings.secret("quark")) { settings.store("quark", it) })
     }

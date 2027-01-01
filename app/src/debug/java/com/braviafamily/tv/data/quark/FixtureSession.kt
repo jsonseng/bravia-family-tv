@@ -8,9 +8,9 @@ import kotlinx.coroutines.runBlocking
 import java.util.Base64
 
 internal val fixtures = mapOf(
-    "__e2e_test_春草闯堂_1080p.mp4" to OPERA,
-    "__e2e_test_星际迷航_S01E01_4K_HEVC.mp4" to CINEMA,
-    "__e2e_test_星际迷航_S01E01_4K_HEVC.srt" to CINEMA
+    "__e2e_test_样例剧目甲_1080p.mp4" to OPERA,
+    "__e2e_test_样例剧集_S01E01_4K_HEVC.mp4" to CINEMA,
+    "__e2e_test_样例剧集_S01E01_4K_HEVC.srt" to CINEMA
 )
 
 internal data class RemoteFile(

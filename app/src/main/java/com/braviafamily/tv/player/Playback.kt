@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.braviafamily.tv.BraviaFamilyApp
 import com.braviafamily.tv.data.db.Entry
 import com.braviafamily.tv.data.db.Watch
+import com.braviafamily.tv.data.quark.Stream
 import com.braviafamily.tv.data.repository.subtitle
 import kotlinx.coroutines.*
 
@@ -21,13 +22,38 @@ fun initialQuality(name: String) = if (name.substringAfterLast('.').lowercase() 
 // A single press on a short clip should leave time to watch after the seek.
 fun seekStep(opera: Boolean, duration: Long): Long {
     val standard = if (opera) 30_000L else 15_000L
-    return if (duration in 1..standard) (duration / 3).coerceAtLeast(1L) else standard
+    return if (duration in 1..45_000L) minOf(standard, duration / 3) else standard
 }
 
-data class Attempt(val quality: String, val position: Long, val play: Boolean, val retries: Int = 0) {
-    fun recover(status: Int?, unsupported: Boolean): Attempt? = when {
-        status in listOf(401,403,410) && retries < 2 -> copy(retries = retries + 1)
-        unsupported && quality == "direct" -> copy(quality = "auto", retries = 0)
+fun seekTarget(position: Long, duration: Long, delta: Long): Long {
+    val limit = when {
+        duration <= 0 -> Long.MAX_VALUE
+        delta > 0 && duration <= 45_000L -> (duration - 2_000L).coerceAtLeast(position)
+        else -> duration
+    }
+    return (position + delta).coerceIn(0L, limit)
+}
+
+internal val qualityNames = linkedMapOf("direct" to "原画直连", "auto" to "流畅云转码",
+    "4k" to "4K", "2k" to "2K", "super" to "超清", "high" to "高清", "normal" to "标清", "low" to "流畅")
+
+internal data class QualityState(val mode: String, val ready: Boolean = false) {
+    val badge get() = when {
+        !ready -> ""
+        mode == "direct" -> "原画直连"
+        else -> "云转码 · " + qualityNames.getValue(mode)
+    }
+}
+
+data class Attempt(
+    val quality: String, val position: Long, val play: Boolean, val retries: Int = 0,
+    val candidates: List<Stream> = emptyList()
+) {
+    // Reacquire an expired link twice. Each cloud alternative is tried at most once per batch.
+    fun recover(status: Int? = null): Attempt? = when {
+        status in listOf(401, 403, 410) && retries < 2 -> copy(retries = retries + 1, candidates = emptyList())
+        quality == "direct" -> Attempt("auto", position, play)
+        quality == "auto" && candidates.size > 1 -> copy(candidates = candidates.drop(1))
         else -> null
     }
 }
@@ -61,9 +87,9 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
     var status by mutableStateOf("")
     var failed by mutableStateOf(false)
         private set
-    var quality by mutableStateOf("")
-    var mode by mutableStateOf(attempt.quality)
-        private set
+    private var display by mutableStateOf(QualityState(attempt.quality))
+    val quality get() = display.badge
+    val mode get() = display.mode
     var tracks by mutableStateOf(Tracks.EMPTY)
     private var foreground = true
     private var wanted = true
@@ -83,7 +109,8 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
     private fun prepare(next: Attempt) {
         loading?.cancel()
         attempt = next
-        mode = next.quality
+        display = QualityState(next.quality)
+        tracks = Tracks.EMPTY
         failed = false
         position = next.position
         wanted = next.play
@@ -91,10 +118,18 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
         ended = false
         status = "正在准备播放…"
         player.stop()
+        player.clearMediaItems()
         loading = scope.launch {
             try {
-                val (item, label) = withContext(Dispatchers.IO) {
-                    val stream = app.api.stream(video.fid, next.quality)
+                val candidates = next.candidates.ifEmpty {
+                    withContext(Dispatchers.IO) {
+                        if (next.quality == "direct") listOf(app.api.direct(video.fid))
+                        else app.api.cloud(video.fid, next.quality)
+                    }
+                }
+                attempt = next.copy(candidates = candidates)
+                val stream = candidates.first()
+                val item = withContext(Dispatchers.IO) {
                     val external = subtitles(video, app.repo.catalog.value.items).mapNotNull { file ->
                         ensureActive()
                         runCatching {
@@ -103,15 +138,15 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
                                 "ass" -> MimeTypes.TEXT_SSA
                                 else -> MimeTypes.TEXT_VTT
                             }
-                            MediaItem.SubtitleConfiguration.Builder(Uri.parse(app.api.stream(file.fid, "direct").url))
+                            MediaItem.SubtitleConfiguration.Builder(Uri.parse(app.api.direct(file.fid).url))
                                 .setMimeType(mime).setLabel(file.name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
                         }.getOrNull()
                     }
                     MediaItem.Builder().setUri(stream.url).setSubtitleConfigurations(external)
-                        .apply { if (next.quality != "direct") setMimeType(MimeTypes.APPLICATION_M3U8) }
-                        .build() to stream.quality
+                        .apply { if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                        .build()
                 }
-                quality = if (label == "direct") "原画直连" else "云转码 " + label
+                display = QualityState(stream.quality)
                 player.setMediaItem(item, position)
                 player.playWhenReady = foreground && wanted
                 loaded = true
@@ -120,8 +155,8 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
                 throw cancelled
             } catch (_: Exception) {
                 report("prepare-failed", position)
-                failed = true
-                status = "暂时无法播放，请检查夸克登录或切换画质"
+                ensureActive()
+                recover(null, "暂时无法播放，请重试或切换画质")
             }
         }
     }
@@ -130,21 +165,34 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
         val statusCode = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         report("error-" + error.errorCode, position)
-        val unsupported = error.errorCode in 3001..4005 || error.errorCode in 5001..5004
+        recover(statusCode, "播放中断，请重试或切换画质")
+    }
+
+    private fun recover(statusCode: Int?, message: String) {
         tick()
-        val recovery = attempt.copy(position = position, play = wanted).recover(statusCode, unsupported)
-        if (recovery != null) prepare(recovery)
-        else {
+        val next = attempt.copy(position = position, play = wanted).recover(statusCode)
+        if (next != null) prepare(next) else {
+            loaded = false
+            display = QualityState(mode)
             failed = true
-            status = "播放中断，请重试或切换画质"
+            status = message
+            player.stop()
         }
     }
 
     override fun onTracksChanged(tracks: Tracks) {
         this.tracks = tracks
-        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        if (audio.isNotEmpty() && audio.none { it.isSupported } && attempt.quality == "direct") {
-            scope.launch { yield(); switch("auto") }
+        if (!loaded) return
+        val unsupported = listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO).any { type ->
+            val groups = tracks.groups.filter { it.type == type }
+            groups.isNotEmpty() && groups.none { it.isSupported }
+        }
+        if (unsupported) {
+            val current = attempt
+            scope.launch {
+                yield()
+                if (loaded && current === attempt) recover(null, "当前音视频格式不支持，请切换画质")
+            }
         }
     }
 
@@ -154,10 +202,11 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
     }
 
     override fun onPlaybackStateChanged(state: Int) {
+        if (!loaded) return
         when (state) {
             Player.STATE_IDLE -> Unit
             Player.STATE_BUFFERING -> status = "正在缓冲…"
-            Player.STATE_READY -> { status = ""; tick() }
+            Player.STATE_READY -> { display = display.copy(ready = true); status = ""; tick() }
             Player.STATE_ENDED -> { ended = true; save() }
         }
     }
@@ -186,11 +235,13 @@ class Playback(private val app: BraviaFamilyApp, val video: Entry, restart: Bool
         if (!wanted) save()
     }
 
-    fun seek(delta: Long) {
+    fun seek(delta: Long): Long {
         ended = false
-        position = (position + delta).coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        val before = position
+        position = seekTarget(position, duration, delta)
         report("seek", position)
         if (loaded) player.seekTo(position)
+        return position - before
     }
 
     fun visible(value: Boolean) {

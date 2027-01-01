@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.braviafamily.tv.data.db.OPERA
+import com.braviafamily.tv.data.db.CINEMA
 import com.google.gson.Gson
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +16,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 data class Root(val fid: String, val name: String)
+enum class OperaSort(val label: String, val hint: String) {
+    SMART("智能排序", "常看与已看优先 · 新收录靠前"),
+    RECENT_ADDED("最新收录", "按云盘收录时间从新到旧"),
+    TITLE("按片名", "按中文片名拼音顺序");
+
+    fun next() = entries[(ordinal + 1) % entries.size]
+}
+
 data class Settings(
     val opera: List<Root> = emptyList(),
     val cinema: List<Root> = emptyList(),
@@ -25,7 +34,8 @@ data class Settings(
     val keys: List<String> = listOf("tv", "opera", "cinema", ""),
     val lastFocus: Boolean = false,
     val tmdb: String = "https://api.themoviedb.org/3/",
-    val images: String = "https://image.tmdb.org/t/p/w780/"
+    val images: String = "https://image.tmdb.org/t/p/w780/",
+    val operaSort: OperaSort = OperaSort.SMART
 ) {
     fun roots(kind: String) = if (kind == OPERA) opera else cinema
     fun checked(): Settings {
@@ -51,11 +61,22 @@ class SettingsStore(context: Context) {
         get() = file.getString("last-sync", null).orEmpty()
         set(value) { file.edit().putString("last-sync", value).apply() }
 
+    fun lastSuccess(kind: String) = file.getLong("sync-ms-$kind", 0)
+    fun markSynced(kind: String, time: Long) = file.edit().putLong("sync-ms-$kind", time).apply()
+
     var lastCard: Int
         get() = file.getInt("card", 0).coerceIn(0, 2)
         set(value) { file.edit().putInt("card", value).apply() }
 
-    fun update(new: Settings) {
+    @Synchronized fun cycleOperaSort() {
+        val config = current.value
+        update(config.copy(operaSort = config.operaSort.next()))
+    }
+
+    @Synchronized fun update(new: Settings) {
+        for (kind in listOf(OPERA, CINEMA)) {
+            if (current.value.roots(kind) != new.roots(kind)) markSynced(kind, 0)
+        }
         file.edit().putString("config", gson.toJson(new.checked())).apply()
         current.value = new
     }

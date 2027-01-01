@@ -12,8 +12,8 @@ android {
         applicationId = "com.braviafamily.tv"
         minSdk = 28
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
     buildFeatures { compose = true }
     // Personal builds must keep the installed certificate. Custom signing is explicitly opt-in.
@@ -74,5 +74,6 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.bundles.player)
     testImplementation(libs.junit)
+    testImplementation(libs.sqlite.jdbc)
 
 }

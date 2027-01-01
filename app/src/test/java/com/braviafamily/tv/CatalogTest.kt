@@ -13,22 +13,22 @@ import org.junit.Test
 
 class CatalogTest {
     @Test fun clean() {
-        assertEquals("春草闯堂", OperaTitleCleaner.title("[1080P]春草闯堂.夸克网盘.4K.HEVC.rmvb"))
-        assertEquals("陈三五娘",OperaTitleCleaner.title("《陈三五娘》【高清】.flv"))
+        assertEquals("样例剧目甲", OperaTitleCleaner.title("[1080P]样例剧目甲.夸克网盘.4K.HEVC.rmvb"))
+        assertEquals("样例剧目乙",OperaTitleCleaner.title("《样例剧目乙》【高清】.flv"))
     }
     @Test fun override() {
         assertEquals("潮剧精选", OperaTitleCleaner.title("123.wmv"," 潮剧精选 "))
     }
     @Test fun tags() {
-        val parsed = MediaFilenameParser.parse("庆余年.S02E05.4K.DV.HDR10.mkv")
-        assertEquals("庆余年",parsed.title)
+        val parsed = MediaFilenameParser.parse("样例剧集.S02E05.4K.DV.HDR10.mkv")
+        assertEquals("样例剧集",parsed.title)
         assertEquals(2,parsed.season)
         assertEquals(5,parsed.number)
         assertEquals(listOf("4K","DV","HDR"),parsed.tags)
     }
     @Test fun chineseNumbers() {
         for ((name,n) in mapOf("第05集" to 5,"第十二集" to 12,"第二十四集" to 24,"E03" to 3,"EP09" to 9)) {
-            assertEquals(n,MediaFilenameParser.parse("庆余年.$name.mp4").number)
+            assertEquals(n,MediaFilenameParser.parse("样例剧集.$name.mp4").number)
         }
     }
     @Test fun movieIsNotASeries() {
@@ -56,10 +56,10 @@ class CatalogTest {
         assertEquals(4,data.shows(OPERA,setOf("0"),true).size)
     }
     @Test fun operaFolderOrder() {
-        val folder = Entry(OPERA,"f","root","三娘",true)
+        val folder = Entry(OPERA,"f","root","样例合集",true)
         val entries = listOf(folder,Entry(OPERA,"2","f","下集.flv"),Entry(OPERA,"1","f","上集.flv"))
         val show = Catalog(entries).shows(OPERA,setOf("root")).single()
-        assertEquals("三娘",show.title)
+        assertEquals("样例合集",show.title)
         assertEquals("1",show.episodes.first().fid)
     }
     private val sony = Input("com.sony.dtv.tvinput.external/.ExternalTvInputService/demo", "HDMI-1")

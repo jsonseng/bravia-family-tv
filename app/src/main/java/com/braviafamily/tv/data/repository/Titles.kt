@@ -1,6 +1,7 @@
 package com.braviafamily.tv.data.repository
 
 import com.braviafamily.tv.data.db.*
+import com.braviafamily.tv.data.prefs.OperaSort
 import java.text.Collator
 import java.util.Locale
 
@@ -54,15 +55,41 @@ object MediaFilenameParser {
 }
 
 data class Show(val id: String, val title: String, val episodes: List<Entry>, val pinned: Boolean,
-                val recent: Watch?, val tags: List<String>) {
-    val resume get() = episodes.firstOrNull { it.fid == recent?.fid } ?: episodes.first()
+                val recent: Watch?, val tags: List<String>, private val unfinished: Watch? = null) {
+    val resumeWatch get() = unfinished ?: recent
+    val lastWatchedAt get() = recent?.updated ?: 0L
+    val addedAt = episodes.maxOfOrNull { it.createdAt.takeIf { time -> time > 0 } ?: it.updatedAt } ?: 0L
+    val resume get() = episodes.firstOrNull { it.fid == resumeWatch?.fid } ?: episodes.first()
     val thumbnail get() = episodes.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty()
 }
+
+private fun String.searchKey() = filterNot { it == '_' || it.isWhitespace() }.lowercase()
+
+fun Show.matchedEpisode(query: String): Entry? {
+    val key = query.searchKey()
+    return if (key.isEmpty()) null else episodes.firstOrNull { it.name.searchKey().contains(key) }
+}
+
+fun Show.matches(query: String) = title.searchKey().contains(query.searchKey()) || matchedEpisode(query) != null
+
+private fun showOrder(sort: OperaSort, opera: Boolean): Comparator<Show> {
+    val chinese = Collator.getInstance(Locale.CHINA)
+    val byTitle = Comparator<Show> { a, b -> chinese.compare(a.title, b.title) }.thenBy { it.id }
+    val byDate = compareByDescending<Show> { it.addedAt }.then(byTitle)
+    return when (sort) {
+        OperaSort.SMART -> compareByDescending<Show> { it.pinned }.thenByDescending { it.lastWatchedAt }
+            .then(if (opera) byDate else byTitle)
+        OperaSort.RECENT_ADDED -> byDate
+        OperaSort.TITLE -> byTitle
+    }
+}
+
 data class Catalog(
     val items: List<Entry> = emptyList(), val watches: Map<String, Watch> = emptyMap(),
     val edits: Map<String, Curation> = emptyMap(), val movies: Map<String, Movie> = emptyMap()
 ) {
-    fun shows(kind: String, roots: Set<String>, includeHidden: Boolean = false): List<Show> {
+    fun shows(kind: String, roots: Set<String>, includeHidden: Boolean = false,
+              sort: OperaSort = OperaSort.SMART): List<Show> {
         val folders = items.filter { it.kind == kind && it.folder }.associateBy { it.fid }
         val videos = items.filter { it.kind == kind && it.video }.filter { file ->
             var id = file.parent
@@ -81,7 +108,6 @@ data class Catalog(
                 else -> f.fid
             }
         }
-        val chinese = Collator.getInstance(Locale.CHINA)
         return grouped.mapNotNull { (id, files) ->
             val edit = if (kind == OPERA) edits[id] else null
             if (!includeHidden && edit?.hidden == true) return@mapNotNull null
@@ -90,13 +116,15 @@ data class Catalog(
                 "中集" in it.name -> 2
                 "下集" in it.name -> 3
                 else -> 0
-            } }, { it.name }))
+            } }, { it.name }, { it.fid }))
             val first = sorted.first()
             val title = if (kind == OPERA) OperaTitleCleaner.title(folders[id]?.name ?: first.name, edit?.title)
                 else parsed(first).title
-            Show(id, title, sorted, edit?.pinned == true, files.mapNotNull { watches[it.fid] }.maxByOrNull { it.updated },
-                files.flatMap { parsed(it).tags }.distinct())
-        }.sortedWith(compareByDescending<Show> { it.pinned }.thenByDescending { it.recent?.updated ?: 0L }
-            .thenComparator { a, b -> chinese.compare(a.title, b.title) })
+            val history = sorted.mapNotNull { watches[it.fid] }
+            val latest = history.maxByOrNull { it.updated }
+            val resume = history.filterNot { it.ended }.maxByOrNull { it.updated }
+            Show(id, title, sorted, edit?.pinned == true, latest,
+                files.flatMap { parsed(it).tags }.distinct(), resume)
+        }.sortedWith(showOrder(sort, kind == OPERA))
     }
 }

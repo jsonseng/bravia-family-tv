@@ -106,8 +106,7 @@ private enum class Menu(val title: String, val icon: Symbol) {
                         if (key.repeatCount % 3 == 0) {
                             val unit = seekStep(file.kind == OPERA, session.duration)
                             val direction = if (key.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
-                            skip = direction * unit * (1 + key.repeatCount / 8).coerceAtMost(5)
-                            session.seek(skip)
+                            skip = session.seek(direction * unit * (1 + key.repeatCount / 8).coerceAtMost(5))
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> menu = Menu.Controls
@@ -248,8 +247,8 @@ private data class Option(val name: String, val icon: Symbol?, val selected: Boo
         Menu.Episodes -> show.episodes.forEach { file ->
             action(episodeLabel(file), selected = playback.video == file) { play(file) }
         }
-        Menu.Quality -> mapOf("direct" to "原画直连", "auto" to "流畅云转码", "4k" to "4K",
-            "2k" to "2K", "super" to "超清", "high" to "高清").forEach { (mode, label) ->
+        Menu.Quality -> qualityNames.filterKeys { it !in listOf("low", "normal") || it == playback.mode }
+            .forEach { (mode, label) ->
             action(label, selected = playback.mode == mode) { playback.switch(mode); navigate(null) }
         }
         else -> {

@@ -104,7 +104,7 @@ internal class OpeningPress {
                     }, initial = true) {
                         session?.let { if (scanning) it.cancel() else it.start() }
                     }
-                    SettingsRow(Symbol.Refresh, "立即刷新全部片单") { app.repo.sync() }
+                    SettingsRow(Symbol.Refresh, "立即刷新全部片单") { app.repo.syncAll() }
                     GroupTitle("电视与遥控", grouped = true)
                     SettingsRow(Symbol.TV, "开机进入 HDMI " + config.port, if (config.boot) "已开启" else "已关闭") {
                         app.settings.update(config.copy(boot = !config.boot))

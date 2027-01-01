@@ -9,17 +9,17 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.braviafamily.tv.player.initialQuality
+import com.braviafamily.tv.BraviaFamilyApp
+import kotlinx.coroutines.launch
 import com.braviafamily.tv.data.db.*
 import com.braviafamily.tv.data.repository.*
 import com.braviafamily.tv.ui.theme.*
 
-@Composable fun MediaDetailScreen(data: Catalog, show: Show, play: (Entry, Boolean) -> Unit) {
+@Composable fun MediaDetailScreen(app: BraviaFamilyApp, data: Catalog, show: Show, play: (Entry, Boolean) -> Unit) {
     val opera = show.resume.kind == OPERA
     val movie = if (opera) null else data.movies[show.title]
-    val last = remember(show, data.watches) {
-        show.episodes.maxByOrNull { data.watches[it.fid]?.updated ?: 0L } ?: show.resume
-    }
+    val last = show.resume
+    val pinned = data.edits[show.id]?.pinned == true
     val watch = data.watches[last.fid]
     val resume = watch != null && !watch.ended
     val grid = rememberLazyGridState()
@@ -40,19 +40,26 @@ import com.braviafamily.tv.ui.theme.*
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     movie?.year?.takeIf(String::isNotBlank)?.let { InfoTag(it) }
                     movie?.rating?.takeIf(String::isNotBlank)?.let { InfoTag(it) }
-                    if (show.pinned) InfoTag("置顶")
                     InfoTag("共 ${show.episodes.size} 集")
                     show.tags.take(4).forEach { InfoTag(it) }
-                    InfoTag(if (initialQuality(last.name) == "direct") "原画直连" else "云转码")
+                    InfoTag("自动选流")
                 }
                 Label(movie?.overview?.takeIf(String::isNotBlank)
-                    ?: "夸克网盘原画直连 · 支持记忆续播、外挂字幕与画质切换",
+                    ?: "夸克网盘 · 支持记忆续播、外挂字幕与画质切换",
                     Modifier.padding(top = 10.dp).widthIn(max = 540.dp), Type.Body, size = 14, lines = 3)
                 Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     val label = if (!resume) "立即播放" else if (show.episodes.size == 1) "继续观看"
                         else "继续观看 · " + episodeLabel(last)
                     Pill(label, Modifier.widthIn(max = 440.dp).height(38.dp), Symbol.Play,
                         compact = true, initial = true) { play(last, false) }
+                    if (opera) Control(
+                        click = { app.scope.launch { app.repo.db.togglePinned(show.id) } },
+                        modifier = Modifier.height(38.dp),
+                        rest = if (pinned) CinemaGold.copy(.19f) else Color.White.copy(.14f)
+                    ) { ink, focused ->
+                        Label(if (pinned) "★ 已置顶" else "☆ 置顶常看", Modifier.padding(horizontal = 18.dp),
+                            size = 14, weight = FontWeight.SemiBold, color = if (pinned && !focused) CinemaGold else ink)
+                    }
                     if (watch != null) Pill("从头播放", Modifier.height(38.dp), compact = true) { play(last, true) }
                 }
             }

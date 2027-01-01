@@ -17,7 +17,7 @@ class QuarkTest {
     @Test fun listMetadataAndFolders() {
         val rows = QuarkParser.fileList(json("""{"data":{"list":[
             {"fid":"d","file_name":"目录","file_type":0},
-            {"fid":"f","file_name":"春草.mp4","file_type":1,"video_info":{"duration":8.25},"big_thumbnail":"https://img.quark.cn/p"}
+            {"fid":"f","file_name":"样例.mp4","file_type":1,"video_info":{"duration":8.25},"big_thumbnail":"https://img.quark.cn/p"}
         ]}}"""), OPERA, "0")
         assertTrue(rows.first().folder)
         assertEquals(8250L, rows.last().duration)
@@ -74,18 +74,18 @@ class QuarkTest {
     @Test fun refreshIsBoundedAndExact() {
         for (status in listOf(401,403,410)) {
             val attempt = Attempt("direct", 9876543, false)
-            val retry = attempt.recover(status,false)!!
+            val retry = attempt.recover(status)!!
             assertEquals(attempt.copy(retries = 1),retry)
-            assertNull(retry.recover(status,false)!!.recover(status,false))
+            assertEquals("auto", retry.recover(status)!!.recover(status)!!.quality)
         }
     }
     @Test fun fallbackOnlyOnceOnDecodeFailure() {
         val first = Attempt("direct", 843, true)
-        assertNull(first.recover(500,false))
-        val hls = first.recover(null,true)!!
+        assertEquals("auto", first.recover(500)!!.quality)
+        val hls = first.recover()!!
         assertEquals("auto",hls.quality)
         assertEquals(843L,hls.position)
-        assertNull(hls.recover(null,true))
+        assertNull(hls.recover())
     }
     @Test fun legacyFormats() {
         for (ext in listOf("rmvb","WMV","FLV","dat","VOB")) assertEquals("auto", initialQuality("潮剧.$ext"))

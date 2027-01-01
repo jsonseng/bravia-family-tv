@@ -63,7 +63,7 @@ class ConsoleTest {
                 assertEquals("客厅影院",it.body!!.string())
                 assertEquals("no-store",it.header("Cache-Control"))
             }
-            val edit = Curation("f","春草闯堂")
+            val edit = Curation("f","样例剧目甲")
             val post = Request.Builder().url("$url/api/edit").header("Origin",url)
                 .post(gson.toJson(edit).toRequestBody("application/json".toMediaType()))
             client.newCall(post.build()).execute().use { assertEquals(403,it.code) }

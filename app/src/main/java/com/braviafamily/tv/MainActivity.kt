@@ -75,9 +75,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun Family(app: BraviaFamilyApp, initial: String, requests: Channel<String>) {
     val config by app.settings.current.collectAsState()
-    val data by app.repo.catalog.collectAsState()
-    val shelves by app.repo.shelves.collectAsState()
-    val (opera, cinema) = shelves
+    val snapshot by app.repo.snapshot.collectAsState()
+    val (data, _, opera, cinema) = snapshot
     val latestOpera by rememberUpdatedState(remember(opera) { opera.maxByOrNull { it.recent?.updated ?: 0L }?.takeIf { it.recent != null } })
     val stack = remember { mutableStateListOf(Page("home")).apply { if (initial != "home") add(Page(initial)) } }
     var homeFocus by remember { mutableIntStateOf(if (config.lastFocus) app.settings.lastCard else 0) }
@@ -109,9 +108,11 @@ class MainActivity : ComponentActivity() {
                 app.settings.lastCard = i
                 if (i == 0) app.hdmi.launch() else stack.add(Page(if (i == 1) OPERA else CINEMA))
             }) { stack.add(Page("settings")) }
-            OPERA -> OperaHubScreen(app, data, opera, ::open, ::play, ::back)
-            CINEMA -> CinemaHubScreen(app, data, cinema, ::open, ::play, ::back)
-            "detail" -> MediaDetailScreen(data, page.show!!) { file, restart ->
+            OPERA -> OperaHubScreen(app, snapshot, ::open, ::play, ::back)
+            CINEMA -> CinemaHubScreen(app, snapshot, ::open, ::play, ::back)
+            "detail" -> MediaDetailScreen(app, data,
+                (opera + cinema).firstOrNull { it.id == page.show!!.id && it.resume.kind == page.show.resume.kind }
+                    ?: page.show!!) { file, restart ->
                 stack.add(Page("player", page.show, file, restart))
             }
             "settings" -> HiddenSettingsScreen(app)

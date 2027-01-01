@@ -25,13 +25,42 @@ fun OkHttpClient.json(url: String, params: Map<String, String> = emptyMap(), bod
         body?.let { post(gson.toJson(it).toRequestBody("application/json".toMediaType())) }
     }.build()
     return newCall(req).execute().use { response ->
-        if (!response.isSuccessful) throw HttpStatus(response.code)
+        if (!response.isSuccessful) {
+            // A declined original is distinct from an expired media link. Never log the body.
+            if (response.code == 400 && target.encodedPath.endsWith("/file/download")) {
+                val code = runCatching {
+                    JsonParser.parseString(response.peekBody(8192).string()).asJsonObject.str("code")
+                }.getOrNull()
+                if (code == "23018") throw DriveStatus(code)
+            }
+            throw HttpStatus(response.code)
+        }
         JsonParser.parseReader(response.body!!.charStream()).asJsonObject
     }
 }
 
 data class Account(val name: String, val level: String, val used: Long, val total: Long)
-data class Stream(val url: String, val quality: String = "direct")
+data class Stream(
+    val url: String, val quality: String = "direct", val format: String = "",
+    val hlsType: String = "", val finish: Boolean? = null, val success: Boolean? = null
+) {
+    val isHls get() = when (format.lowercase()) {
+        "mp4", "fmp4", "video/mp4" -> false
+        "m3u8", "hls", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> true
+        else -> hlsType.lowercase() in setOf("m3u8", "hls") ||
+            url.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", true) == true
+    }
+}
+
+internal fun epochMillis(raw: String): Long {
+    val value = raw.toLongOrNull() ?: return 0
+    return when (value) {
+        in 1..9_999_999_999L -> value * 1000
+        in 10_000_000_000L..9_999_999_999_999L -> value
+        else -> 0
+    }
+}
+
 object QuarkParser {
     fun fileList(json: JsonObject, kind: String, parent: String): List<Entry> =
         json.child("data").getAsJsonArray("list").map { item ->
@@ -46,7 +75,8 @@ object QuarkParser {
             }.distinct().joinToString("\n")
             Entry(kind, f["fid"].asString, parent, f["file_name"].asString,
                 f.str("dir") == "true" || f.str("file_type") == "0", thumb,
-                ((f.str("duration").ifBlank { info.str("duration") }).toDoubleOrNull()?.times(1000))?.toLong() ?: 0)
+                ((f.str("duration").ifBlank { info.str("duration") }).toDoubleOrNull()?.times(1000))?.toLong() ?: 0,
+                epochMillis(f.str("updated_at")), epochMillis(f.str("created_at")))
         }
 
     fun direct(json: JsonObject): Stream {
@@ -55,21 +85,37 @@ object QuarkParser {
         return Stream(valid(row.str("download_url")))
     }
 
-    fun hls(json: JsonObject, quality: String): Stream {
-        val streams = json.child("data").getAsJsonArray("video_list").mapNotNull {
-            val row = it.asJsonObject
-            val info = row.child("video_info")
-            val url = info.str("url").ifBlank { row.str("url") }
-            val label = row.str("resolution").ifBlank { info.str("resolution") }.lowercase()
-            if (url.isBlank() || row.str("accessable") == "false") null else Stream(valid(url), label)
-        }
+    fun hls(json: JsonObject, quality: String) = streams(json, quality).first()
+
+    fun streams(json: JsonObject, quality: String): List<Stream> {
         val ranks = listOf("4k", "2k", "super", "high", "normal", "low")
-        return streams.firstOrNull { it.quality == quality } ?: ranks.firstNotNullOfOrNull { rank ->
-            streams.firstOrNull { it.quality == rank }
-        } ?: throw IOException("暂无转码")
+        val rows = json.child("data").get("video_list")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: throw IOException("暂无转码")
+        val streams = rows.mapNotNull { element ->
+            val row = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val info = row.child("video_info")
+            fun field(key: String) = info.str(key).ifBlank { row.str(key) }
+            fun flag(value: String) = when (value.lowercase()) {
+                "0", "false" -> false
+                "1", "true" -> true
+                else -> null
+            }
+            if (listOf("accessable", "accessible", "finish", "success").any {
+                    flag(row.str(it)) == false || flag(info.str(it)) == false
+                }) return@mapNotNull null
+            val url = field("url").takeIf(::secure) ?: return@mapNotNull null
+            val label = row.str("resolution").ifBlank { info.str("resolution") }.lowercase()
+            if (label !in ranks) return@mapNotNull null
+            Stream(url, label, field("format"), field("hls_type"), flag(field("finish")), flag(field("success")))
+        }.sortedBy { if (it.quality == quality) -1 else ranks.indexOf(it.quality) }.distinctBy { it.url }
+        if (streams.isEmpty()) throw IOException("暂无转码")
+        return streams
     }
 
-    private fun valid(url: String) = url.also { require(it.toHttpUrl().isHttps) }
+    private fun secure(url: String) = url.toHttpUrlOrNull()?.let {
+        it.isHttps && it.username.isEmpty() && it.password.isEmpty()
+    } == true
+    private fun valid(url: String) = url.also { require(secure(it)) }
 }
 
 internal class FolderProblem(val reason: String, val code: String = "") : IOException(reason)
@@ -193,9 +239,10 @@ class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = coo
         return files.values.toList()
     }
 
-    fun stream(fid: String, quality: String): Stream = if (quality == "direct")
+    fun direct(fid: String) =
         QuarkParser.direct(drive("file/download", body = mapOf("fids" to listOf(fid))))
-    else QuarkParser.hls(drive("file/v2/play", body = mapOf(
+
+    fun cloud(fid: String, quality: String) = QuarkParser.streams(drive("file/v2/play", body = mapOf(
         "fid" to fid, "resolutions" to "normal,high,super,2k,4k", "supports" to "m3u8"
     )), quality)
 }

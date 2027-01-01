@@ -2,24 +2,34 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Package audit](docs/PACKAGE_AUDIT_GUIDE.md)
 
-A three-card Android TV launcher for families who want to watch TV, return to an opera, or pick up a series with a remote. The home screen shows up to three playable previews above the focused library and keeps TV input one click away. The TV plays files directly from Quark Cloud Drive. No NAS, Docker container, or companion server is required.
+A three-card Android TV launcher for families who want to watch TV, return to an opera, or pick up a series with a remote. The home screen shows up to three playable previews above the focused library and keeps TV input one click away. The TV streams files from Quark Cloud Drive. No NAS, Docker container, or companion server is required.
 
 | Remote action | What happens |
 | --- | --- |
 | **看电视** · Red | Switches to the chosen HDMI input. Cold-boot switching is optional. HOME returns to the launcher. |
-| **看潮剧** · Green | Opens a large-type Chaoshan Opera library with a prominent resume card, pinned titles and multi-part folders. Press Green again in the hub to resume. |
+| **看潮剧** · Green | Opens the Chaoshan Opera library. Press Green again to resume the most recently watched title. |
 | **夸克追剧** · Yellow | Browses movies and grouped episodes, including 4K and HDR labels, playback history and external subtitles. |
 | Press Up to reach the gear (via previews if present), then hold OK for 3 seconds | Opens **设置** for Quark login, mobile pairing, diagnostics, Sony settings and the installed apps list. |
 
-In v1.1.0, the dock uses raised white icons on blue, red and purple gradients. Folders without a video preview use a layered sky-blue folder icon. The dots below the dock indicate the remote shortcuts.
+The dock uses raised white icons on blue, red and purple gradients. Folders without a video preview use a layered sky-blue folder icon. The dots below the dock indicate the remote shortcuts.
 
 When a library is empty, its page shows the last sync status and a refresh button. Press Down from the dock to browse your synced library. The color shortcuts are configurable. Some remotes reserve these keys for the system.
+
+## Find and resume an opera in v1.2.0
+
+- With at least two titles, focus the sort control under **全部潮剧** and press OK to cycle through smart order, newest additions and Chinese title order. The TV remembers your choice. Smart order puts pinned titles first, then recent watches (including finished titles), then new additions.
+- **最近看过** shows your last watch date and progress. **搜索** matches titles, episode names and original filenames. Press Down to select a result. For a multi-part title, resume picks the most recently watched unfinished episode when available.
+- Press OK on a single video to play it, or hold OK to open its details. Select **置顶常看** to pin or unpin the title from the TV.
+
+After login and folder binding, opera and cinema refresh independently. The TV checks for updates when you enter a library, open the directory tab, move up a folder or return to the app. A short cooldown limits repeat checks. Use the refresh button at any time to update the current library. Settings and the mobile console can refresh both.
+
+If the original stream is unavailable or unsupported, the player can switch to an available Quark cloud rendition. The quality badge shows the active rendition once it is ready. Available formats and resolutions depend on the file and your account.
 
 ## Compatibility
 
 | Platform | Evidence |
 | --- | --- |
-| Sony BRAVIA Android TV 12, 32-bit `armeabi-v7a` | Tested on hardware with HOME, HDMI passthrough, color keys, Quark direct streaming, 1080p AVC, 4K Main 10 HEVC, stereo AAC, SRT and resume. |
+| Sony BRAVIA Android TV 12, 32-bit `armeabi-v7a` | Tested on hardware with HOME, HDMI passthrough, color keys, Quark streaming, MP4 and HLS playback, 1080p AVC, 4K Main 10 HEVC, stereo AAC, SRT and resume. |
 | Android TV 9–14 (API 28–34) | Intended range. Other firmware and devices need separate checks. The deployment scripts require Sony firmware and owner profile 0. |
 
 HDR, Dolby Vision and audio format support depend on the device, display, file and installed codecs. Filename badges describe the source. They do not confirm the active decoder mode.
@@ -37,6 +47,8 @@ python3 scripts/test_safety.py
 The Gradle 8.7 wrapper builds `app/build/outputs/apk/release/app-release.apk` with R8 and resource shrinking. The offline script tests use a simulated ADB executable. Only debug builds contain the synthetic media test routes.
 
 Personal release builds use the local debug signing key by default. Keep your key for future upgrades. For independent distribution, configure your own signing key **before the first install** with `-PcustomSigning=true` and local `signing.properties` containing `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Keep both files private. A different certificate cannot update an installed app in place.
+
+For an in-place upgrade from v1.1.0, use the same signing key and install the new APK over the existing app. Room adds two cloud timestamps to the index and keeps watch history, pinned titles, renames and hidden titles. The next sync fills in available timestamps. Keep the app installed and retain its data.
 
 ## Set up a TV you own
 

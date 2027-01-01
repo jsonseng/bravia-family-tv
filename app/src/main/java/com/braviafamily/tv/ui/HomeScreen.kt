@@ -117,7 +117,7 @@ private val whisperShadow = Shadow(Color.Black.copy(.55f), Offset(0f, 2f), 10f)
     val show = item?.show
     val episode = show?.takeIf { it.episodes.size > 1 }?.let { episodeLabel(it.resume) }
     val eyebrow = when {
-        show != null -> listOfNotNull(if (show.recent?.ended == false) "继续观看" else "我的片库", episode).joinToString("  ·  ")
+        show != null -> listOfNotNull(if (show.resumeWatch?.ended == false) "继续观看" else "我的片库", episode).joinToString("  ·  ")
         entry == Entrance.Live -> "HDMI $port  ·  实时电视直播"
         entry == Entrance.Opera -> "潮剧专场  ·  夸克直连"
         else -> "4K 私人影院  ·  夸克直连"
@@ -166,7 +166,7 @@ private val whisperShadow = Shadow(Color.Black.copy(.55f), Offset(0f, 2f), 10f)
                     val suffix = if (show.episodes.size > 1) " · " + episodeLabel(show.resume) else ""
                     Label(show.title + suffix, size = 12, weight = FontWeight.SemiBold,
                         color = Color.White.copy(.92f), shadow = whisperShadow)
-                    Progress((show.recent?.percent() ?: 0) / 100f, height = 3.dp)
+                    Progress((show.resumeWatch?.percent() ?: 0) / 100f, height = 3.dp)
                 }
             }
         }
@@ -197,7 +197,7 @@ private val whisperShadow = Shadow(Color.Black.copy(.55f), Offset(0f, 2f), 10f)
     val item = items.getOrNull(preview)
     val hasLibrary = opera.isNotEmpty() || cinema.isNotEmpty()
     fun choose(show: Show) {
-        if (show.recent?.ended == false || show.episodes.size == 1 && show.resume.kind == OPERA) play(show, show.resume)
+        if (show.resumeWatch?.ended == false || show.episodes.size == 1 && show.resume.kind == OPERA) play(show, show.resume)
         else open(show)
     }
     BackHandler(below || preview >= 0) { dock[index].requestFocus() }

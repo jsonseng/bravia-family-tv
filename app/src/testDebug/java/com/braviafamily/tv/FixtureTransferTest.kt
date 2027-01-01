@@ -139,7 +139,7 @@ class FixtureTransferTest {
     @Test fun shortOperaCanSeekWithoutFinishing() {
         assertEquals(9333L, seekStep(true, 28000))
         assertEquals(30000L, seekStep(true, 900000))
-        assertEquals(15000L, seekStep(false, 28000))
+        assertEquals(9333L, seekStep(false, 28000))
         assertEquals(15000L, seekStep(false, 0))
     }
 
@@ -147,6 +147,6 @@ class FixtureTransferTest {
         val parsed = MediaFilenameParser.parse(fixtures.keys.single { "HEVC.mp4" in it })
         assertEquals(1, parsed.number)
         assertTrue("4K" in parsed.tags)
-        assertTrue(parsed.title.endsWith("星际迷航"))
+        assertTrue(parsed.title.endsWith("样例剧集"))
     }
 }
