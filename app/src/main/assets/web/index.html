@@ -65,7 +65,9 @@ label{display:block;margin-top:9px}p{margin:8px 0 14px;overflow-wrap:anywhere}st
 </section>
 <section hidden><article><h2>备份与恢复</h2><p>仅包含设置、观看记录和潮剧整理。恢复将替换现有数据，随后请同步片单。</p>
 <button id="backup" class="primary">导出 JSON</button><label>导入本地备份<input type="file" id="restore" accept=".json,application/json"></label></article>
-<article><h2>本机诊断</h2><div id="health"></div><button id="refresh">刷新状态</button></article></section>
+<article><h2>本机诊断</h2><div id="health"></div>
+<p id="cacheUsage" role="status"></p>
+<div class="row"><button id="refresh">刷新状态</button><button id="clearCache" disabled>清空媒体缓存</button></div></article></section>
 <p id="guide">仅用于可信家庭网络 · 退出电视设置后自动断开</p>
 </main>
 <div id="note" role="status" hidden></div>
@@ -74,7 +76,7 @@ label{display:block;margin-top:9px}p{margin:8px 0 14px;overflow-wrap:anywhere}st
 const $ = id => document.getElementById(id)
 const token = location.hash.slice(1)
 history.replaceState(null,'','/')
-let state, tab=0, notice, qrTimer, progressTimer
+let state, tab=0, notice, qrTimer, progressTimer, clearingCache=false
 const path=[{fid:'0',name:'根目录'}]
 function message(text){
   $('note').textContent=text
@@ -115,6 +117,7 @@ async function show(n){
   document.querySelectorAll('section').forEach((s,i)=>s.hidden=i!==n)
   Array.from($('nav').children).forEach((b,i)=>b.classList.toggle('active',i===n))
   if(n===1) await folders()
+  if(n===4){state=await api('state',{},true);health()}
 }
 ;['夸克','目录','潮剧','遥控器','诊断'].forEach((title,n)=>node($('nav'),'button',title,()=>show(n)))
 function renderRoots(){
@@ -200,9 +203,18 @@ function curation(){
     })
   }
 }
+function cacheSize(bytes){
+  if(!bytes)return '0 MB'
+  const [unit,scale]=bytes>=1073741824?['GB',1073741824]:bytes>=1048576?['MB',1048576]:['KB',1024]
+  return (Number((bytes/scale).toFixed(1))||'<0.1')+' '+unit
+}
 function health(){
   $('health').replaceChildren()
+  $('clearCache').disabled=clearingCache
   for(const [k,v] of Object.entries(state.diagnostics)) node($('health'),'p',k+'　'+v)
+  $('cacheUsage').textContent=state.mediaCacheUsedBytes==null?'暂时无法读取媒体缓存占用':
+    '媒体缓存占用　'+cacheSize(state.mediaCacheUsedBytes)+' / '+cacheSize(state.mediaCacheLimitBytes)
+    +(state.mediaCacheBypassed?' · 低空间已自动暂停缓存':'')
   const counts=state.videoCounts
   const detail=counts?' · 潮剧 '+counts.opera+' 部 · 追剧 '+counts.cinema+' 部':''
   $('syncInfo').textContent=$('syncProgress').textContent=state.diagnostics['片单']+detail
@@ -328,6 +340,24 @@ $('save').onclick=$('test').onclick=handle(async event=>{
   message(testing?'TMDB 连接正常':'已保存')
 })
 $('refresh').onclick=handle(refresh)
+$('clearCache').onclick=handle(async()=>{
+  const button=$('clearCache')
+  clearingCache=true
+  button.disabled=true
+  button.textContent='正在清空…'
+  try{
+    const result=await api('cache/clear')
+    Object.assign(state,result)
+    state.diagnostics['剩余空间']=Math.floor(result.storageAvailableBytes/1048576)+' MB'
+    health()
+    message(result.mediaCacheUsedBytes?'仍有缓存，请稍后刷新重试':result.freedBytes?
+      '已释放 '+cacheSize(result.freedBytes)+'，登录与观看记录不受影响':'当前无待清理缓存，已刷新状态')
+  }finally{
+    clearingCache=false
+    button.disabled=false
+    button.textContent='清空媒体缓存'
+  }
+})
 $('backup').onclick=handle(async()=>{
   const link=document.createElement('a')
   link.href=URL.createObjectURL(new Blob([JSON.stringify(await api('backup'))],{type:'application/json'}))

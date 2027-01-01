@@ -8,11 +8,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.geometry.Offset
@@ -24,9 +29,16 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.braviafamily.tv.BraviaFamilyApp
 import com.braviafamily.tv.data.quark.QrStatus
 import com.braviafamily.tv.data.quark.QuarkQrSessionManager
+import com.braviafamily.tv.player.CacheStats
+import com.braviafamily.tv.player.formatCacheBytes
 import com.braviafamily.tv.webserver.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 // The settings screen opens while OK is still held on Home. Ignore its tail
 // so the newly focused login button doesn't receive a stray click.
@@ -47,7 +59,7 @@ internal class OpeningPress {
 @Composable fun HiddenSettingsScreen(app: BraviaFamilyApp) {
     val openingPress = remember { OpeningPress() }
     var ip by remember { mutableStateOf(app.ip()) }
-    var diagnostics by remember { mutableStateOf(app.diagnostics()) }
+    var diagnostics by remember { mutableStateOf<Map<String, Any>>(emptyMap()) }
     var overlay by remember { mutableStateOf("") }
     val config by app.settings.current.collectAsState()
     val account by app.api.account.collectAsState()
@@ -57,7 +69,11 @@ internal class OpeningPress {
     val login by (session?.status ?: idle).collectAsState()
     var server by remember { mutableStateOf<LanConsoleServer?>(null) }
     LaunchedEffect(Unit) {
-        while (true) { ip = app.ip(); diagnostics = app.diagnostics(); delay(3000) }
+        while (true) {
+            ip = app.ip()
+            diagnostics = withContext(Dispatchers.IO) { app.diagnostics(forTv = true) }
+            delay(3000)
+        }
     }
     LifecycleResumeEffect(ip) {
         val qr = QuarkQrSessionManager(scope, app.api, ::qrData)
@@ -86,7 +102,7 @@ internal class OpeningPress {
         })
         if (overlay.isNotEmpty()) BackHandler { overlay = "" }
         when (overlay) {
-            "info" -> DiagnosticsScreen(diagnostics) { overlay = "" }
+            "info" -> DiagnosticsScreen(app, diagnostics) { overlay = "" }
             "apps" -> AppsScreen(app, ::launch) { overlay = "" }
             else -> Row(Modifier.fillMaxWidth().onPreviewKeyEvent {
                 val event = it.nativeKeyEvent
@@ -109,7 +125,7 @@ internal class OpeningPress {
                     SettingsRow(Symbol.TV, "开机进入 HDMI " + config.port, if (config.boot) "已开启" else "已关闭") {
                         app.settings.update(config.copy(boot = !config.boot))
                     }
-                    SettingsRow(Symbol.Grid, "遥控器快捷键", diagnostics["彩键服务"].toString()) {
+                    SettingsRow(Symbol.Grid, "遥控器快捷键", diagnostics["彩键服务"]?.toString().orEmpty()) {
                         launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                     GroupTitle("系统与诊断", grouped = true)
@@ -194,19 +210,110 @@ private val QrStatus.scanning get() = state in listOf("starting", "waiting", "sc
     }
 }
 
-@Composable private fun DiagnosticsScreen(values: Map<String, Any>, back: () -> Unit) {
-    Column(Modifier.width(640.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp)) {
+@Composable private fun DiagnosticsScreen(app: BraviaFamilyApp, values: Map<String, Any>, back: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var stats by remember { mutableStateOf<CacheStats?>(null) }
+    var readError by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    val (backFocus, clearFocus) = remember { FocusRequester.createRefs() }
+    // Refresh when a paired phone clears the cache while this panel is open.
+    LaunchedEffect(clearing) {
+        while (!clearing) {
+            try {
+                stats = app.cacheStats()
+                readError = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                stats = null
+                readError = true
+            }
+            delay(3000)
+        }
+    }
+
+    Column(Modifier.width(694.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Label("本机诊断信息", type = Type.Page)
-        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 24.dp, vertical = 9.dp)) {
-            values.entries.forEachIndexed { index, entry ->
-                if (index > 0) Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(.16f)))
-                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label(entry.key, Modifier.width(98.dp), Type.Meta)
-                    Label(entry.value.toString(), Modifier.weight(1f), size = 14, mono = true, lines = 3)
+        Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 26.dp, vertical = 9.dp)) {
+            values.entries.chunked(2).forEachIndexed { index, entries ->
+                if (index > 0) Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(.12f)))
+                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    entries.forEach { entry ->
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Label(entry.key, Modifier.width(86.dp), Type.Meta)
+                            Label(entry.value.toString(), size = 15, lines = 2)
+                        }
+                    }
                 }
             }
         }
-        Pill("返回设置", icon = Symbol.Left, initial = true, click = back)
+        CachePanel(stats, readError, feedback, failed)
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            Pill("返回设置", Modifier.focusRequester(backFocus).focusProperties {
+                right = clearFocus
+                down = clearFocus
+            }, icon = Symbol.Left, initial = true, click = back)
+            Pill(if (clearing) "正在清空…" else "清空媒体缓存", Modifier.width(166.dp)
+                .focusRequester(clearFocus).focusProperties {
+                    left = backFocus
+                    up = backFocus
+                }) {
+                if (!clearing) {
+                    clearing = true
+                    feedback = ""
+                    scope.launch {
+                        try {
+                            val result = app.clearMediaCache()
+                            stats = result.stats
+                            readError = false
+                            failed = result.stats.usedBytes > 0
+                            feedback = when {
+                                failed -> "仍有 ${formatCacheBytes(result.stats.usedBytes)} 缓存，请稍后重试"
+                                result.freedBytes == 0L -> "当前无待清理缓存，已刷新状态"
+                                else -> "已清空媒体缓存（释放 ${formatCacheBytes(result.freedBytes)}），登录与观看记录不受影响"
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            failed = true
+                            feedback = "媒体缓存未能清空，请稍后重试"
+                        } finally {
+                            clearing = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun CachePanel(stats: CacheStats?, readError: Boolean, feedback: String, failed: Boolean) {
+    val fraction = stats?.let { (it.usedBytes.toFloat() / it.maxBytes).coerceIn(0f, 1f) } ?: 0f
+    val fill by animateFloatAsState(fraction, tween(320), label = "cache usage")
+    val amber = Color(0xffff9f0a)
+    val tint by animateColorAsState(if (fraction > .85f) amber else Color(0xff0a84ff),
+        tween(300), label = "cache pressure")
+    Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp))
+        .padding(horizontal = 26.dp, vertical = 17.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Label("播放预热与索引缓存", Modifier.weight(1f), Type.Meta, weight = FontWeight.SemiBold)
+            if (stats?.bypassedLowStorage == true) Label("低空间已自动暂停缓存", type = Type.Meta, color = amber)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Label("媒体缓存占用", Modifier.weight(1f), Type.Section)
+            if (stats != null) {
+                Label("已用 ${formatCacheBytes(stats.usedBytes)}", type = Type.Section, size = 23, mono = true)
+                Label(" / 上限 ${formatCacheBytes(stats.maxBytes)}", size = 17, mono = true, color = TextSecondary)
+            } else Label(if (readError) "暂时无法读取，正在重试…" else "正在读取缓存状态…", type = Type.Meta)
+        }
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color.White.copy(.12f))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(tint, CircleShape))
+        }
+        val space = stats?.let { String.format(Locale.ROOT, "%.1f", it.availableStorageBytes / 1073741824.0) } ?: "—"
+        Label("机身可用空间约 $space GB · 超出上限自动淘汰旧缓存，不影响登录与观看记录", type = Type.Meta)
+        if (feedback.isNotEmpty()) Label(feedback, size = 15, color = if (failed) amber else OperaGreen)
     }
 }

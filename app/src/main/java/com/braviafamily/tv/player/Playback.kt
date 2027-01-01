@@ -257,13 +257,14 @@ internal class Playback(
         if (next.candidates.isNotEmpty()) return next.candidates
         val key = version to next.quality
         if (next.quality == "direct") {
-            return fast.links.get(key) {
-                try {
-                    listOf(app.api.original(video.fid)).also { fast.originals.success(version) }
-                } catch (error: DriveStatus) {
-                    fast.originals.refused(version, error)
-                    throw error
-                }
+            // Apply policy on the owning player's context, never from a cancelled shared load.
+            return try {
+                fast.links.get(key) { listOf(app.api.original(video.fid)) }
+                    .also { fast.originals.success(version) }
+            } catch (error: DriveStatus) {
+                currentCoroutineContext().ensureActive()
+                fast.originals.refused(version, error)
+                throw error
             }
         }
         return awaitCloud(onWait = { transcodingWait = it }, pause = {

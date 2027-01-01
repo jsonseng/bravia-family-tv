@@ -18,6 +18,16 @@ internal class PlaybackPrewarmer(private val app: BraviaFamilyApp) {
     private var parked: Playback? = null
     private var playing: Playback? = null
 
+    suspend fun clearAllCache() = store.clearAllCache {
+        withContext(Dispatchers.Main.immediate) {
+            // A console request can race leaving Settings and starting a real playback.
+            check(playing == null)
+            clear()
+            links.clear()
+            originals.clear()
+        }
+    }
+
     fun resetAccount() {
         store.rotate()
         links.clear()

@@ -6,6 +6,7 @@ import com.braviafamily.tv.data.prefs.Root
 import com.braviafamily.tv.data.prefs.Settings
 import com.braviafamily.tv.data.repository.video
 import com.braviafamily.tv.data.quark.*
+import com.braviafamily.tv.player.CacheStats
 import com.google.gson.*
 import kotlinx.coroutines.runBlocking
 import java.security.MessageDigest
@@ -25,6 +26,7 @@ data class Backup(val version: Int, val settings: Settings, val history: List<Wa
 interface ConsoleActions {
     fun extension(path: String, input: JsonObject): Any? = null
     fun state(): Any
+    fun clearMediaCache(): Any
     fun login(cookie: String): Any
     fun startQr(): Any
     fun qrStatus(): QrStatus
@@ -49,6 +51,7 @@ class ConsoleRoutes(private val actions: ConsoleActions, private val origin: Str
             val input = JsonParser.parseString(body).asJsonObject
             val result: Any = when (path) {
                 "/api/state" -> actions.state()
+                "/api/cache/clear" -> actions.clearMediaCache()
                 "/api/login" -> actions.login(input.str("cookie").trim())
                 "/api/qr", "/api/quark/qr/start" -> actions.startQr()
                 "/api/quark/qr/status" -> actions.qrStatus()
@@ -85,11 +88,19 @@ class ConsoleRoutes(private val actions: ConsoleActions, private val origin: Str
         } catch (e: LoginProblem) {
             Reply(400, gson.toJson(mapOf("error" to e.detail, "code" to e.code)))
         } catch (_: Exception) {
-            if (path == "/api/quark/mkdir") Reply(400, """{"error":"创建结果未确认，请刷新目录检查后再试"}""")
+            if (path == "/api/cache/clear") Reply(400, """{"error":"媒体缓存未能清空，请稍后刷新重试"}""")
+            else if (path == "/api/quark/mkdir") Reply(400, """{"error":"创建结果未确认，请刷新目录检查后再试"}""")
             else Reply(400, """{"error":"操作失败，请检查输入、登录状态和网络，或重新扫码"}""")
         }
     }
 }
+
+internal fun CacheStats.consoleFields() = mapOf(
+    "mediaCacheUsedBytes" to usedBytes,
+    "mediaCacheLimitBytes" to maxBytes,
+    "storageAvailableBytes" to availableStorageBytes,
+    "mediaCacheBypassed" to bypassedLowStorage
+)
 
 class FamilyActions(private val app: BraviaFamilyApp, private val session: QuarkQrSessionManager) : ConsoleActions {
     private val store = app.settings
@@ -107,7 +118,14 @@ class FamilyActions(private val app: BraviaFamilyApp, private val session: Quark
             "videoCounts" to listOf(OPERA, CINEMA).associateWith { kind ->
                 catalog.items.count { it.kind == kind && it.video }
             },
-            "operas" to shows.map { (catalog.edits[it.id] ?: Curation(it.id)).copy(title = it.title) })
+            "operas" to shows.map { (catalog.edits[it.id] ?: Curation(it.id)).copy(title = it.title) }) +
+            // A storage read failure must not disable unrelated management and backup tools.
+            runCatching { runBlocking { app.cacheStats().consoleFields() } }.getOrDefault(emptyMap())
+    }
+
+    override fun clearMediaCache(): Any = runBlocking {
+        val result = app.clearMediaCache()
+        result.stats.consoleFields() + ("freedBytes" to result.freedBytes)
     }
 
     override fun login(cookie: String): Account {

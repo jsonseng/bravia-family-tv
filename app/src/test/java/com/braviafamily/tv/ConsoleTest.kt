@@ -4,8 +4,11 @@ import com.braviafamily.tv.data.db.*
 import com.braviafamily.tv.data.quark.QrStatus
 import com.braviafamily.tv.data.quark.FolderProblem
 import com.braviafamily.tv.data.prefs.*
+import com.braviafamily.tv.player.CacheStats
+import com.braviafamily.tv.player.StartPolicy
 import com.braviafamily.tv.webserver.*
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import org.junit.Assert.*
 import org.junit.Test
 import okhttp3.*
@@ -21,7 +24,15 @@ class ConsoleTest {
         var restored: Backup? = null
         var synced = false
         var submitted = ""
-        override fun state() = config
+        var cache = CacheStats(321L, StartPolicy.diskBytes, 1L shl 30, false)
+        var clears = 0
+        override fun state() = mapOf("settings" to config) + cache.consoleFields()
+        override fun clearMediaCache(): Any {
+            clears++
+            val previous = cache.usedBytes
+            cache = cache.copy(usedBytes = 0, availableStorageBytes = cache.availableStorageBytes + previous)
+            return cache.consoleFields() + ("freedBytes" to previous)
+        }
         override fun login(cookie: String): Any { submitted = cookie; return true }
         override fun startQr() = mapOf("image" to "qr")
         override fun qrStatus() = QrStatus("success", "已成功", "2000000", 4, address = "must-not-escape")
@@ -38,11 +49,52 @@ class ConsoleTest {
         override fun configure(settings: Settings, key: String, psk: String, test: Boolean) {
             if (test) validated = settings else config = settings
         }
-        override fun export() = Backup(1,config,listOf(Watch("a",200,500)),listOfNotNull(edited))
+        override fun export() = Backup(1,config,listOf(Watch("a",200,500,123)),listOfNotNull(edited))
         override fun restore(data: Backup) { restored = data }
     }
     private val routes = ConsoleRoutes(fake,origin,"paired")
     private fun send(path: String, body: String = "{}") = routes.serve("/api/$path",origin,"paired",body)
+    @Test fun cacheClearRequiresPairedSameOriginPostAndPreservesUserData() {
+        fake.config = Settings(opera = listOf(Root("1", "潮剧")), cinema = listOf(Root("2", "追剧")))
+        fake.edited = Curation("a", pinned = true, hidden = true)
+        fake.submitted = "private-value"
+        val before = fake.export()
+        val server = LanConsoleServer("127.0.0.1", 0, fake, "客厅影院", "paired")
+        server.start()
+        try {
+            val client = OkHttpClient()
+            fun request(path: String, post: Boolean, paired: Boolean = true,
+                        source: String? = server.url, code: Int = 200): String {
+                val builder = Request.Builder().url("${server.url}/api/$path")
+                if (paired) builder.header("X-Family-Token", "paired")
+                if (source != null) builder.header("Origin", source)
+                if (post) builder.post("{}".toRequestBody("application/json".toMediaType()))
+                return client.newCall(builder.build()).execute().use {
+                    assertEquals(code, it.code)
+                    it.body!!.string()
+                }
+            }
+            val state = JsonParser.parseString(request("state", false)).asJsonObject
+            assertEquals(321L, state["mediaCacheUsedBytes"].asLong)
+            assertEquals(StartPolicy.diskBytes, state["mediaCacheLimitBytes"].asLong)
+            assertEquals(1L shl 30, state["storageAvailableBytes"].asLong)
+            assertFalse(state["mediaCacheBypassed"].asBoolean)
+            request("cache/clear", false, code = 404)
+            request("cache/clear", true, paired = false, code = 403)
+            request("cache/clear", true, source = null, code = 403)
+            request("cache/clear", true, source = "https://example.org", code = 403)
+            assertEquals(0, fake.clears)
+            val cleared = JsonParser.parseString(request("cache/clear", true)).asJsonObject
+            assertEquals(321L, cleared["freedBytes"].asLong)
+            assertEquals(0L, cleared["mediaCacheUsedBytes"].asLong)
+            assertEquals((1L shl 30) + 321L, cleared["storageAvailableBytes"].asLong)
+            assertEquals(5, cleared.size())
+            assertEquals(1, fake.clears)
+            assertEquals(before, fake.export())
+            assertEquals("private-value", fake.submitted)
+            assertNull(fake.restored)
+        } finally { server.stop() }
+    }
     @Test fun extensionsRequirePairingAndMatchingOrigin() {
         for (route in listOf("upload", "delete-test-file", "test-status")) {
             val path = "/api/quark/$route"
@@ -162,7 +214,8 @@ class ConsoleTest {
         val s = Settings(boot=true,opera=listOf(Root("0","根目录")))
         assertEquals(200,send("settings",gson.toJson(mapOf("settings" to s))).code)
         assertEquals(s,fake.config)
-        assertEquals(s,gson.fromJson(send("state").json,Settings::class.java))
+        val state = JsonParser.parseString(send("state").json).asJsonObject
+        assertEquals(s, gson.fromJson(state["settings"], Settings::class.java))
     }
     @Test fun rejectUnsafeSettings() {
         for (s in listOf(Settings(port=0),Settings(tmdb="http://example.com"),Settings(keys=listOf("home")))) {

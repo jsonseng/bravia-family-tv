@@ -87,13 +87,23 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
         it.startsWith(packageName + "/") && it.endsWith("RemoteShortcutAccessibilityService")
     }
 
-    fun diagnostics(): Map<String, Any> {
+    internal suspend fun cacheStats() = fast.store.cacheStats()
+    internal suspend fun clearMediaCache() = fast.clearAllCache()
+
+    fun diagnostics(forTv: Boolean = false): Map<String, Any> {
         val config = settings.current.value
         val selected = HdmiPolicy.select(hdmi.inputs(), config.hdmi, config.port)
-        return linkedMapOf("型号" to Build.MODEL, "Android" to Build.VERSION.RELEASE,
-            "ABI" to Build.SUPPORTED_ABIS.joinToString(), "IP" to (ip() ?: "无私网连接"),
-            "剩余空间" to (StatFs(filesDir.path).availableBytes / 1048576).toString() + " MB",
-            "彩键服务" to if (shortcuts()) "已开启" else "未开启",
-            "HDMI" to (selected?.id ?: "待确认"), "片单" to repo.syncStatus.value)
+        val values = linkedMapOf("型号" to Build.MODEL, "Android" to Build.VERSION.RELEASE,
+            "ABI" to Build.SUPPORTED_ABIS.joinToString(), "彩键服务" to if (shortcuts()) "已开启" else "未开启")
+        if (forTv) {
+            values["网络"] = networkLabel()
+            values["HDMI"] = if (selected == null) "待确认" else "HDMI ${config.port} · 已识别"
+        } else {
+            values["IP"] = ip() ?: "无私网连接"
+            values["剩余空间"] = (StatFs(filesDir.path).availableBytes / 1048576).toString() + " MB"
+            values["HDMI"] = selected?.id ?: "待确认"
+        }
+        values["片单"] = repo.syncStatus.value
+        return values
     }
 }

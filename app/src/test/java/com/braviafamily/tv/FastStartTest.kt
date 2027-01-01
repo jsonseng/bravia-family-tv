@@ -127,6 +127,29 @@ class FastStartTest {
         }
     }
 
+    @Test fun manualClearCancelsPendingLinksAndForgetsCachedLinksAndRefusals() = runBlocking {
+        val links = SingleFlight<String, Int>(this) { 0L }
+        val originals = OriginalPolicy { 0L }
+        originals.refused(id, DriveStatus("23018", 400))
+        assertTrue(originals.skip(id, false))
+        assertEquals(1, links.get("ready") { 1 })
+        val started = CompletableDeferred<Unit>()
+        val pending = async {
+            links.get("loading") {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        started.await()
+        links.clear()
+        originals.clear()
+        withTimeout(1000) { pending.join() }
+        assertTrue(pending.isCancelled)
+        assertFalse(originals.skip(id, false))
+        assertEquals(2, links.get("ready") { 2 })
+        assertEquals(3, links.get("loading") { 3 })
+    }
+
     @Test fun captionsOverlapLookupAndTimeoutIndependently() = runBlocking {
         val video = CompletableDeferred<Int>()
         val captions = async(start = CoroutineStart.UNDISPATCHED) {
