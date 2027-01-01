@@ -52,7 +52,7 @@ internal class ChannelSync(lastSuccess: Long) {
     }
 }
 
-internal fun scanChannel(kind: String, roots: List<Root>, list: (String) -> List<Entry>,
+internal inline fun scanChannel(kind: String, roots: List<Root>, list: (String) -> List<Entry>,
                          progress: (Int) -> Unit): List<Entry> {
     require(roots.isNotEmpty())
     val result = linkedMapOf<String, Entry>()
@@ -76,9 +76,14 @@ class MediaSyncRepository(
     val db: Library, private val settings: SettingsStore, private val api: QuarkApiClient,
     private val scope: CoroutineScope
 ) {
+    internal val starting = MutableStateFlow(false)
     val catalog = combine(db.entries(), db.watched(), db.curated(), db.movies()) { files, watches, edits, movies ->
         Catalog(files, watches.associateBy { it.fid }, edits.associateBy { it.fid }, movies.associateBy { it.title })
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, Catalog())
+
+    internal val subtitles = catalog.map { it.items }.distinctUntilChanged().map { items ->
+        items.filter { it.subtitle }.groupBy { it.kind to it.parent }
+    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     // Publish the rows and their derived shows together. Movie artwork changes need no re-sort.
     val snapshot = combine(catalog, settings.current) { source, config -> source to config }
@@ -124,8 +129,14 @@ class MediaSyncRepository(
         scope.launch(Dispatchers.IO) {
             try {
                 check(api.cookies.value.isNotEmpty())
+                suspend fun yieldToPlayer() {
+                    if (!force && starting.value) {
+                        withTimeoutOrNull(15_000) { starting.first { !it } }
+                    }
+                }
+                yieldToPlayer()
                 api.member()
-                val files = scanChannel(kind, roots, { api.list(kind, it) }, scan::progress)
+                val files = scanChannel(kind, roots, { yieldToPlayer(); api.list(kind, it) }, scan::progress)
                 ensureActive()
                 check(roots == settings.current.value.roots(kind))
                 db.replaceKind(kind, files)

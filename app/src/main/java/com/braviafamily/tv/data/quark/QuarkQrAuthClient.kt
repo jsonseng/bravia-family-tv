@@ -10,7 +10,7 @@ import java.net.SocketTimeoutException
 import java.util.UUID
 
 internal class HttpStatus(val number: Int) : IOException("HTTP $number")
-internal class DriveStatus(val number: String) : IOException()
+internal class DriveStatus(val number: String, val httpCode: Int? = null) : IOException()
 internal class LoginProblem(val detail: String, val code: String = "", val state: String = "error") : IOException(detail)
 
 private fun safeCode(code: String) = code.takeIf { it.matches(Regex("-?[0-9]{1,10}")) }.orEmpty()

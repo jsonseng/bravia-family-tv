@@ -44,8 +44,12 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
     val hdmi by lazy { HdmiInputSwitcher(this) }
     private val db by lazy { Room.databaseBuilder(this, FamilyDatabase::class.java, "family.db")
         .addMigrations(MIGRATION_1_2).build().library() }
+    internal val fast by lazy { com.braviafamily.tv.player.PlaybackPrewarmer(this) }
     val api by lazy {
-        QuarkApiClient(QuarkCookieStore(settings.secret("quark")) { settings.store("quark", it) })
+        QuarkApiClient(QuarkCookieStore(settings.secret("quark")) { settings.store("quark", it) }).also {
+            it.accountChanged = fast::resetAccount
+            it.cookies.driveSessionLost = fast::resetAccount
+        }
     }
     val repo by lazy { MediaSyncRepository(db, settings, api, scope) }
     private val saves = Channel<Watch>(Channel.UNLIMITED)
@@ -53,6 +57,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        fast.store.initialize()
         ContextCompat.registerReceiver(this, BootAndWakeReceiver(), IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -62,6 +67,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
         }
         scope.launch(Dispatchers.IO) {
             if (api.cookies.value.isNotEmpty()) runCatching { api.member() }
+            else fast.resetAccount()
         }
     }
 

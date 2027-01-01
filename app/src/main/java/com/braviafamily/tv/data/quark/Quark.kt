@@ -50,7 +50,7 @@ private fun Response.readJson(): JsonObject = use { response ->
                 JsonParser.parseString(response.peekBody(8192).string()).asJsonObject
             }.getOrNull()
             if (play && error?.transcoding() == true) throw TranscodingPending()
-            if (!play && error?.str("code") == "23018") throw DriveStatus("23018")
+            if (!play && error?.str("code") == "23018") throw DriveStatus("23018", response.code)
         }
         throw HttpStatus(response.code)
     }
@@ -73,7 +73,8 @@ private suspend fun Call.awaitJson(): JsonObject = suspendCancellableCoroutine {
 data class Account(val name: String, val level: String, val used: Long, val total: Long)
 data class Stream(
     val url: String, val quality: String = "direct", val format: String = "",
-    val hlsType: String = "", val finish: Boolean? = null, val success: Boolean? = null
+    val hlsType: String = "", val finish: Boolean? = null, val success: Boolean? = null,
+    val size: Long = 0, val indexBytes: Long = 0, val variant: String = ""
 ) {
     private val container get() = format.substringBefore(';').trim().lowercase()
     internal val isMp4 get() = container.split(',').any { it.trim() in listOf("mp4", "fmp4", "video/mp4") }
@@ -114,7 +115,7 @@ object QuarkParser {
     fun direct(json: JsonObject): Stream {
         val data = json["data"]
         val row = if (data.isJsonArray) data.asJsonArray.first().asJsonObject else data.asJsonObject
-        return Stream(valid(row.str("download_url")))
+        return Stream(valid(row.str("download_url")), size = row.str("size").toLongOrNull() ?: 0)
     }
 
     fun hls(json: JsonObject, quality: String) = streams(json, quality).first()
@@ -138,7 +139,10 @@ object QuarkParser {
             val url = field("url").takeIf(::secure) ?: return@mapNotNull null
             val label = row.str("resolution").ifBlank { info.str("resolution") }.lowercase()
             if (label !in ranks) return@mapNotNull null
-            Stream(url, label, field("format"), field("hls_type"), flag(field("finish")), flag(field("success")))
+            Stream(url, label, field("format"), field("hls_type"), flag(field("finish")), flag(field("success")),
+                field("size").toLongOrNull() ?: 0, field("moov_size").toLongOrNull() ?: 0,
+                listOf("width", "height", "fps", "codec", "bitrate", "update_time", "duration", "rotate",
+                    "file_format", "moov_size", "moov_behind").joinToString("|") { field(it) })
         }.sortedWith(compareBy<Stream> { if (it.quality == quality) -1 else ranks.indexOf(it.quality) }
             .thenBy { when {
                 it.isMp4 -> 0
@@ -166,6 +170,7 @@ internal fun validateFolder(parentFid: String, name: String) {
 }
 
 class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = cookies.client()) {
+    internal var accountChanged: () -> Unit = {}
     private val folderWrites by lazy { http.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build() }
     val account = MutableStateFlow<Account?>(null)
     private val pc = mapOf("pr" to "ucpro", "fr" to "pc", "uc_param_str" to "")
@@ -174,7 +179,10 @@ class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = coo
 
     private fun checked(json: JsonObject): JsonObject {
         if (json.str("status") !in listOf("", "200") || json.str("code") !in listOf("", "0")) {
-            if (json.str("status") in listOf("401", "403")) account.value = null
+            if (json.str("status") in listOf("401", "403") && account.value != null) {
+                account.value = null
+                accountChanged()
+            }
             throw DriveStatus(json.str("code").takeUnless { it == "0" || it.isBlank() } ?: json.str("status"))
         }
         return json
@@ -211,6 +219,7 @@ class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = coo
 
     internal fun commitLogin(trial: QuarkApiClient, verified: Account): Account {
         loginStep("保存登录凭证") { cookies.adopt(trial.cookies) }
+        accountChanged()
         account.value = verified
         return verified
     }
@@ -281,6 +290,11 @@ class QuarkApiClient(val cookies: QuarkCookieStore, val http: OkHttpClient = coo
 
     fun direct(fid: String) =
         QuarkParser.direct(drive("file/download", body = mapOf("fids" to listOf(fid))))
+
+    internal suspend fun original(fid: String): Stream {
+        val reply = http.jsonCall(DRIVE + "file/download", pc, mapOf("fids" to listOf(fid))).awaitJson()
+        return QuarkParser.direct(checked(reply))
+    }
 
     suspend fun cloud(fid: String, quality: String): List<Stream> {
         val response = http.jsonCall(DRIVE + "file/v2/play", pc, mapOf(

@@ -4,6 +4,9 @@ package com.braviafamily.tv.player
 
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -42,7 +45,7 @@ private enum class Menu(val title: String, val icon: Symbol) {
     var fromStart by remember { mutableStateOf(restart) }
     val speed = remember { SessionSpeed() }
     key(file.fid) {
-        val session = remember { Playback(app, file, speed, fromStart) }
+        val session = remember { app.fast.take(file, speed, fromStart) }
         val next = remember { show.episodes.getOrNull(show.episodes.indexOf(file) + 1) }
         val focus = remember { FocusRequester() }
         var menu by remember { mutableStateOf<Menu?>(null) }
@@ -127,7 +130,14 @@ private enum class Menu(val title: String, val icon: Symbol) {
             }.focusable(enabled = menu == null && !prompt && !session.failed && wait == null)) {
             Video(session)
             if (wait != null) TranscodingCard(wait, back)
-            else if (session.status.isNotEmpty() && menu == null) PlaybackStatus(session) { menu = Menu.Quality }
+            else if ((session.status.isNotEmpty() || session.firstFramePending) && menu == null) {
+                PlaybackStatus(session) { menu = Menu.Quality }
+            }
+            AnimatedVisibility(session.notice.isNotEmpty(), Modifier.align(Alignment.TopCenter)
+                .padding(top = 36.dp), enter = fadeIn(), exit = fadeOut()) {
+                Label(session.notice, Modifier.glass().padding(horizontal = 20.dp, vertical = 11.dp),
+                    type = Type.Body, size = 15, color = TextPrimary)
+            }
             if (prompt && next != null) {
                 UpNext(next, Modifier.align(Alignment.BottomEnd).padding(36.dp), { select(next) }) { cancelled = true }
             } else if (hud || !session.playing || menu != null) {
@@ -175,6 +185,7 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46
             isFocusable = false
             keepScreenOn = true
             player = session.player
+            session.detachPreview()
         }
     }, modifier = Modifier.fillMaxSize(), onRelease = { it.player = null })
 }
@@ -248,8 +259,12 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46
 
 @Composable private fun BoxScope.PlaybackStatus(session: Playback, quality: () -> Unit) {
     if (!session.failed) {
-        Box(Modifier.align(Alignment.Center).size(74.dp).glass(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(34.dp), color = TextPrimary, strokeWidth = 3.dp)
+        var visible by remember { mutableStateOf(false) }
+        LaunchedEffect(session) { delayedAction(StartPolicy.spinnerMs) { visible = true } }
+        AnimatedVisibility(visible, Modifier.align(Alignment.Center), enter = fadeIn(tween(140))) {
+            Box(Modifier.size(74.dp).glass(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(34.dp), color = TextPrimary, strokeWidth = 3.dp)
+            }
         }
     } else {
         Column(Modifier.align(Alignment.Center).glass(RoundedCornerShape(22.dp)).padding(25.dp),

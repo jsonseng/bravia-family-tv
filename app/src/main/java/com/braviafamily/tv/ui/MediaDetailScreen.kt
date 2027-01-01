@@ -19,6 +19,7 @@ import com.braviafamily.tv.ui.theme.*
     val opera = show.resume.kind == OPERA
     val movie = if (opera) null else data.movies[show.title]
     val last = show.resume
+    WarmFocus(app, last)
     val pinned = data.edits[show.id]?.pinned == true
     val watch = data.watches[last.fid]
     val resume = watch != null && !watch.ended

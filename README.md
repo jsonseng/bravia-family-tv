@@ -23,7 +23,11 @@ When a library is empty, its page shows the last sync status and a refresh butto
 
 After login and folder binding, opera and cinema refresh independently. The TV checks for updates when you enter a library, open the directory tab, move up a folder or return to the app. A short cooldown limits repeat checks. Use the refresh button at any time to update the current library. Settings and the mobile console can refresh both.
 
-## Playback in v1.3.0
+## Playback in v1.4.0
+
+Keep focus on a title for 350 ms to prepare it silently. The TV can use data before you press Play. Moving away cancels preparation. A click takes over the same player, including any request still in progress. A short start skips the loading indicator. Playback speed and quality controls work as before.
+
+On devices with enough space, the app keeps up to 192 MiB of recently used progressive media in its private cache. A change of account, file version, rendition or format isolates the cached bytes. Signed links stay in memory for up to six minutes. If the drive explicitly rejects a large original, automatic playback remembers that response for up to a day in this process. Choose **原画直连** to check again without interrupting the current picture on refusal. Network speed, file layout and the available renditions still determine startup time and quality.
 
 Press Up or Down during playback to open the controls. Select **倍速** for 0.5×, 0.75×, 1×, 1.25×, 1.5× or 2×. A blue badge indicates a change from normal speed. The speed stays in effect across quality changes and episodes until you leave the player.
 

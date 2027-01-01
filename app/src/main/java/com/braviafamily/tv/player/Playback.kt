@@ -6,7 +6,8 @@ import androidx.compose.runtime.*
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import com.braviafamily.tv.data.quark.DriveStatus
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.braviafamily.tv.BraviaFamilyApp
@@ -131,16 +132,39 @@ fun subtitles(video: Entry, files: List<Entry>) = files.filter {
 
 @OptIn(UnstableApi::class)
 internal class Playback(
-    private val app: BraviaFamilyApp, val video: Entry, private val sessionSpeed: SessionSpeed,
-    restart: Boolean = false
+    private val app: BraviaFamilyApp, val video: Entry, private var sessionSpeed: SessionSpeed,
+    restart: Boolean = false, private var warm: Boolean = false
 ) : Player.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val previous = app.repo.catalog.value.watches[video.fid]
-    private var attempt = Attempt(initialQuality(video.name), resumePosition(previous, restart), true)
+    private val fast = app.fast
+    val version = video.version(fast.store.account)
+    val initialPosition = resumePosition(previous, restart)
+    private val budget = WarmBudget(warm)
+    private val clicked = CompletableDeferred<Unit>()
+    private var started = false
+    private var released = false
+    private var invalidAccount = false
+    private var verifying: Job? = null
+    private var notification: Job? = null
+    var notice by mutableStateOf("")
+        private set
+    private val initial = if (fast.originals.skip(version, false)) "auto" else initialQuality(video.name)
+    private var attempt = Attempt(initial, initialPosition, true)
     private var loading: Job? = null
     private var loaded = false
     val player = ExoPlayer.Builder(app)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(app.api.http)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(fast.store.factory(app.api.http, budget)))
+        .setLoadControl(DefaultLoadControl.Builder()
+            .setBufferDurationsMs(StartPolicy.minMs, StartPolicy.maxMs, StartPolicy.startMs, StartPolicy.rebufferMs)
+            .setTargetBufferBytes(StartPolicy.heapBytes)
+            .build())
+        .apply {
+            // This BRAVIA switches SF to 50 Hz while the renderer still schedules on a 60 Hz grid.
+            if (android.os.Build.MANUFACTURER.equals("Sony", true) && android.os.Build.MODEL == "BRAVIA 4K VH22") {
+                setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+            }
+        }
         .setAudioAttributes(AudioAttributes.DEFAULT, true)
         .build()
     private val report: ((String, Long) -> Unit)? = monitorPlayback(player, video)
@@ -148,6 +172,8 @@ internal class Playback(
     var duration by mutableLongStateOf(previous?.duration ?: video.duration)
     var ended by mutableStateOf(false)
     var playing by mutableStateOf(false)
+    var firstFramePending by mutableStateOf(true)
+        private set
     var status by mutableStateOf("")
     var failed by mutableStateOf(false)
         private set
@@ -164,10 +190,58 @@ internal class Playback(
         private set
     val mode get() = display.mode
     var tracks by mutableStateOf(Tracks.EMPTY)
-    private var foreground = true
+    private var foreground = !warm
     private var wanted = true
 
+    // Media3 can report READY on its internal placeholder before a long GOP has been decoded.
+    // Give a paused preview one real buffer to render into. No playback clock or sound runs.
+    private var previewTexture: android.graphics.SurfaceTexture? = null
+    private var previewSurface: android.view.Surface? = null
+    private var previewReady = false
+    private var awaitingPicture = false
+    private var handoffTimeout: Job? = null
+
+    private fun prepareSurface() {
+        if (!warm || previewSurface != null) return
+        runCatching {
+            val texture = android.graphics.SurfaceTexture(false)
+            previewTexture = texture
+            val surface = android.view.Surface(texture)
+            previewSurface = surface
+            player.setVideoSurface(surface)
+        }.onFailure { detachPreview() }
+    }
+
+    fun detachPreview() {
+        previewSurface?.release()
+        previewSurface = null
+        previewTexture?.release()
+        previewTexture = null
+    }
+
+    private fun resumeAfterHandoff() {
+        if (!awaitingPicture) return
+        awaitingPicture = false
+        handoffTimeout?.cancel()
+        if (loaded && !released) player.playWhenReady = foreground && wanted
+    }
+
+    fun claim(speed: SessionSpeed) {
+        awaitingPicture = StartPolicy.waitForPicture(warm, loaded, previewReady)
+        if (awaitingPicture) {
+            // Some audio-only or device-specific renderers need the clock to produce output.
+            handoffTimeout = scope.launch { delay(StartPolicy.handoffMs); resumeAfterHandoff() }
+        }
+        warm = false
+        sessionSpeed = speed
+        budget.claim()
+        clicked.complete(Unit)
+        if (started) sessionSpeed.attach(player::setPlaybackSpeed)
+    }
+
     fun start() {
+        if (started) return
+        started = true
         report?.invoke("start", position)
         player.addListener(this)
         prepare(attempt)
@@ -179,7 +253,54 @@ internal class Playback(
         }
     }
 
+    private suspend fun resolve(next: Attempt): List<Stream> {
+        if (next.candidates.isNotEmpty()) return next.candidates
+        val key = version to next.quality
+        if (next.quality == "direct") {
+            return fast.links.get(key) {
+                try {
+                    listOf(app.api.original(video.fid)).also { fast.originals.success(version) }
+                } catch (error: DriveStatus) {
+                    fast.originals.refused(version, error)
+                    throw error
+                }
+            }
+        }
+        return awaitCloud(onWait = { transcodingWait = it }, pause = {
+            fast.preparing(this, false)
+            clicked.await()
+            it.pause()
+        }) {
+            fast.links.get(key) { app.api.cloud(video.fid, next.quality) }
+        }.also { cloud ->
+            transcodingWait = null
+            cloudQualities = cloud.mapTo(mutableSetOf()) { it.quality }
+        }
+    }
+
+    private suspend fun externalSubtitles() = optionalSubtitles {
+        val files = app.repo.subtitles.value[video.kind to video.parent].orEmpty()
+        subtitles(video, files).mapNotNull { file ->
+            currentCoroutineContext().ensureActive()
+            val stream = try { app.api.original(file.fid) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { return@mapNotNull null }
+            val mime = when (file.name.substringAfterLast('.').lowercase()) {
+                "srt" -> MimeTypes.APPLICATION_SUBRIP
+                "ass" -> MimeTypes.TEXT_SSA
+                else -> MimeTypes.TEXT_VTT
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(stream.url))
+                .setMimeType(mime).setLabel(file.name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+        }
+    }
+
     private fun prepare(next: Attempt) {
+        firstFramePending = true
+        previewReady = false
+        handoffTimeout?.cancel()
+        awaitingPicture = false
+        fast.preparing(this, true)
         loading?.cancel()
         transcodingWait = null
         attempt = next
@@ -195,38 +316,24 @@ internal class Playback(
         player.clearMediaItems()
         loading = scope.launch {
             try {
-                val candidates = next.candidates.ifEmpty {
-                    if (next.quality == "direct") {
-                        withContext(Dispatchers.IO) { listOf(app.api.direct(video.fid)) }
-                    } else {
-                        val cloud = awaitCloud(onWait = { transcodingWait = it }) {
-                            app.api.cloud(video.fid, next.quality)
-                        }
-                        transcodingWait = null
-                        cloudQualities = cloud.mapTo(mutableSetOf()) { it.quality }
-                        cloud
-                    }
-                }
+                val captions = async(Dispatchers.IO) { externalSubtitles() }
+                val candidates = resolve(next)
+                ensureActive()
                 attempt = next.copy(candidates = candidates)
                 val stream = candidates.first()
-                val item = withContext(Dispatchers.IO) {
-                    val external = subtitles(video, app.repo.catalog.value.items).mapNotNull { file ->
-                        ensureActive()
-                        runCatching {
-                            val mime = when (file.name.substringAfterLast('.').lowercase()) {
-                                "srt" -> MimeTypes.APPLICATION_SUBRIP
-                                "ass" -> MimeTypes.TEXT_SSA
-                                else -> MimeTypes.TEXT_VTT
-                            }
-                            MediaItem.SubtitleConfiguration.Builder(Uri.parse(app.api.direct(file.fid).url))
-                                .setMimeType(mime).setLabel(file.name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-                        }.getOrNull()
-                    }
+                if (stream.isHls) clicked.await()
+                budget.indexBytes = stream.indexBytes
+                val external = captions.await()
+                val item = withContext(Dispatchers.Default) {
                     MediaItem.Builder().setUri(stream.url).setSubtitleConfigurations(external)
+                        .setCustomCacheKey(version.key(stream))
                         .apply { if (stream.isHls) setMimeType(MimeTypes.APPLICATION_M3U8) }
                         .build()
                 }
+                ensureActive()
+                if (version.account != fast.store.account) return@launch
                 display = QualityState(stream.quality)
+                prepareSurface()
                 player.setMediaItem(item, position)
                 sessionSpeed.attach(player::setPlaybackSpeed)
                 player.playWhenReady = foreground && wanted
@@ -237,6 +344,7 @@ internal class Playback(
             } catch (_: TranscodingPending) {
                 ensureActive()
                 transcodingWait = null
+                fast.preparing(this@Playback, false)
                 failed = true
                 status = "云端仍在准备高画质，请稍后重试"
             } catch (_: Exception) {
@@ -248,9 +356,20 @@ internal class Playback(
         }
     }
 
+    override fun onRenderedFirstFrame() {
+        if (previewSurface != null) {
+            previewReady = true
+            return
+        }
+        firstFramePending = false
+        resumeAfterHandoff()
+        fast.preparing(this, false)
+    }
+
     override fun onPlayerError(error: PlaybackException) {
         val statusCode = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        if (statusCode in listOf(401, 403, 410)) fast.links.invalidate(version to attempt.quality)
         report?.invoke("error-" + error.errorCode, position)
         recover(statusCode, "播放中断，请重试或切换画质")
     }
@@ -259,6 +378,7 @@ internal class Playback(
         tick()
         val next = attempt.copy(position = position, play = wanted).recover(statusCode)
         if (next != null) prepare(next) else {
+            fast.preparing(this, false)
             loaded = false
             display = QualityState(mode)
             failed = true
@@ -321,19 +441,65 @@ internal class Playback(
     }
 
     fun save() {
+        if (warm || released || invalidAccount) return
         tick()
         if (position > 0 || ended) app.save(Watch(video.fid, position, duration, ended = ended))
     }
 
-    fun switch(mode: String) { tick(); prepare(Attempt(mode, position, wanted)) }
+    private fun notifyViewer(message: String) {
+        notification?.cancel()
+        notice = message
+        notification = scope.launch { delay(3_000); notice = "" }
+    }
+
+    fun switch(mode: String) {
+        if (invalidAccount) return
+        verifying?.cancel()
+        if (mode != "direct") {
+            tick()
+            prepare(Attempt(mode, position, wanted))
+            return
+        }
+        // Verify before touching the current media item, even with an active refusal.
+        verifying = scope.launch {
+            fast.links.invalidate(version to "direct")
+            try {
+                val stream = app.api.original(video.fid)
+                ensureActive()
+                fast.originals.success(version)
+                tick()
+                prepare(Attempt("direct", position, wanted, candidates = listOf(stream)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is DriveStatus && fast.originals.refused(version, e)) {
+                    notifyViewer("该片源受网盘大文件限制，已保持当前画质")
+                } else notifyViewer("原画暂不可用，已保持当前画质")
+            }
+        }
+    }
+
+    fun accountLost() {
+        invalidAccount = true
+        loading?.cancel()
+        verifying?.cancel()
+        budget.cancel()
+        loaded = false
+        player.stop()
+        player.clearMediaItems()
+        failed = true
+        status = "账号已更换，请返回片库重新播放"
+        fast.preparing(this, false)
+    }
 
     fun toggle() {
+        if (invalidAccount) return
         if (player.playerError != null || !loaded && loading?.isActive != true) {
             prepare(Attempt(attempt.quality, position, true))
             return
         }
         if (ended) { seek(-position); wanted = true } else wanted = !wanted
-        if (loaded) player.playWhenReady = wanted && foreground
+        if (loaded) player.playWhenReady = wanted && foreground && !awaitingPicture
         if (!wanted) save()
     }
 
@@ -348,15 +514,20 @@ internal class Playback(
 
     fun visible(value: Boolean) {
         foreground = value
-        if (loaded) player.playWhenReady = value && wanted
+        if (loaded) player.playWhenReady = value && wanted && !awaitingPicture
         if (!value) save()
     }
 
     fun release() {
+        if (released) return
         save()
+        released = true
+        budget.cancel()
+        fast.finished(this)
         scope.cancel()
         report?.invoke("release", position)
         player.removeListener(this)
         player.release()
+        detachPreview()
     }
 }

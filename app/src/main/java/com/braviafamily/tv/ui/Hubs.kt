@@ -43,6 +43,14 @@ import com.braviafamily.tv.ui.theme.*
                                 open: (Show) -> Unit, play: (Show, Entry) -> Unit, home: () -> Unit) =
     Hub(app, snapshot, CINEMA, snapshot.cinema, open, play, home)
 
+@Composable internal fun WarmFocus(app: BraviaFamilyApp, entry: Entry?) {
+    if (entry == null) return
+    androidx.lifecycle.compose.LifecycleResumeEffect(entry.fid, entry.updatedAt) {
+        app.fast.focus(entry)
+        onPauseOrDispose { app.fast.blur(entry) }
+    }
+}
+
 private val operaTabs = listOf("全部潮剧","最近看过","置顶常看","目录浏览","搜索")
 private val cinemaTabs = listOf("推荐影院","继续观看","全部目录","搜索")
 
@@ -104,6 +112,8 @@ private class CardFocus(initial: String, request: Boolean) {
 
 @Composable private fun Hub(app: BraviaFamilyApp, snapshot: LibrarySnapshot, kind: String, shows: List<Show>,
                             open: (Show) -> Unit, play: (Show, Entry) -> Unit, home: () -> Unit) {
+    var target by remember { mutableStateOf<Entry?>(null) }
+    WarmFocus(app, target)
     val data = snapshot.catalog
     val opera = kind == OPERA
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -125,6 +135,7 @@ private class CardFocus(initial: String, request: Boolean) {
             else -> shows
         }
     }
+    LaunchedEffect(header, tab, raw) { if (header || raw) target = null }
     val sync by app.repo.channel(kind).collectAsState()
     val config = snapshot.settings
     val roots = config.roots(kind)
@@ -227,7 +238,7 @@ private class CardFocus(initial: String, request: Boolean) {
                                 itemsIndexed(unfinished, key = { _, item -> item.id }) { i, show ->
                                     LibraryPoster(show.spotlight(data), Modifier.width(260.dp).rowEdges(i, unfinished.size),
                                         initial = i == 0 && !header && focus.pending && focus.id.isEmpty(),
-                                        resume = true, focus = { header = false; focus.claim("", 0) }) {
+                                        resume = true, focus = { target = show.resume; header = false; focus.claim("", 0) }) {
                                         returnId = ""
                                         play(show, show.resume)
                                     }
@@ -255,7 +266,7 @@ private class CardFocus(initial: String, request: Boolean) {
                         LibraryPoster(show.spotlight(data), card,
                             initial = focus.pending && focus.id == show.id,
                             portrait = !opera, query = if (searching) search else "",
-                            focus = { header = false; focus.claim(show.id, i) }) { choose(show) }
+                            focus = { target = show.resume; header = false; focus.claim(show.id, i) }) { choose(show) }
                     }
                 }
             }

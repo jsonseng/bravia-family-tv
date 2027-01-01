@@ -36,10 +36,14 @@ class QuarkCookieStore(initial: String, private val persist: (String) -> Unit = 
 
     private fun header(url: HttpUrl) = loadForRequest(url).joinToString("; ") { it.name + "=" + it.value }
 
+    internal var driveSessionLost: () -> Unit = {}
+
     private fun update(next: List<Cookie>) {
         if (entries == next) return
         persist("scoped-v1:" + gson.toJson(next.map { Scoped(it.domain, it.toString()) }))
+        val hadSession = value.isNotEmpty()
         entries = next
+        if (hadSession && value.isEmpty()) driveSessionLost()
     }
 
     @Synchronized internal fun adopt(trial: QuarkCookieStore) {
