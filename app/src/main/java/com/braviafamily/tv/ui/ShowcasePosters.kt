@@ -8,10 +8,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import com.braviafamily.tv.data.db.*
@@ -48,7 +48,7 @@ val bottomScrim = Brush.verticalGradient(.28f to Color.Transparent, 1f to Color.
 }
 
 internal fun Show.compactMeta(): String {
-    recent?.let { return if (it.ended) "已看完" else "已看 ${it.percent()}%" }
+    recent?.let { return if (it.ended) "已看完" else "已看 ${it.progressLabel()}" }
     val quality = tags.firstOrNull { it == "4K" || it == "1080P" }
     return listOfNotNull(if (episodes.size > 1) "${episodes.size} 集" else null, quality)
         .joinToString(" · ").ifBlank { resume.duration.takeIf { it > 0 }?.let(::clock).orEmpty() }
@@ -62,60 +62,117 @@ internal fun Show.compactMeta(): String {
 private val shortDate = DateTimeFormatter.ofPattern("MM-dd")
 private fun dayOf(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
 
-internal fun Show.operaMeta(query: String, today: LocalDate = LocalDate.now()): String {
-    if (query.isNotBlank()) matchedEpisode(query)?.let {
-        return "匹配 · " + it.name.substringBeforeLast('.').replace('_', ' ')
-    }
-    recent?.let {
-        val day = when (val date = dayOf(it.updated)) {
-            today -> "今天"
-            today.minusDays(1) -> "昨天"
-            else -> shortDate.format(date)
+internal data class PosterBadge(val text: String, val tone: BadgeTone, val leading: Boolean = true)
+
+internal fun Show.posterBadge(nowMillis: Long): PosterBadge? = when {
+    isFrequent -> {
+        val label = if (pinned) "★ 常看" else "热门"
+        val suffix = when {
+            totalReplays > 0 && episodes.size == 1 -> " · $maxEpisodePlays 遍"
+            totalReplays > 0 -> " · 重看 $totalReplays 次"
+            isUnwatched -> " · 未看"
+            else -> ""
         }
-        val progress = when {
-            it.ended -> "已看完 ✓"
-            it.percent() == 0 -> "已看 " + clock(it.position)
-            else -> "已看 ${it.percent()}%"
-        }
-        return "上次观看 · $day · $progress"
+        PosterBadge(label + suffix, BadgeTone.Frequent, !pinned)
     }
-    val length = if (episodes.size > 1) "共 ${episodes.size} 集" else resume.duration.takeIf { it > 0 }?.let(::clock)
-    val added = addedAt.takeIf { it > 0 }?.let { shortDate.format(dayOf(it)) + " 收录" }
-    return listOfNotNull(length, added).joinToString(" · ")
+    isNewUnwatched(nowMillis) -> PosterBadge("新入未看", BadgeTone.Fresh)
+    isUnwatched -> PosterBadge("未看", BadgeTone.Unseen)
+    hasNewUnwatchedEpisode(nowMillis) -> PosterBadge("新集未看", BadgeTone.NewEpisode)
+    else -> null
+}
+
+internal fun durationLabel(ms: Long): String {
+    val minutes = ms / 60_000
+    return when {
+        ms <= 0 -> ""
+        minutes == 0L -> "${(ms / 1000).coerceAtLeast(1)}秒"
+        minutes < 60 -> "${minutes}分钟"
+        minutes % 60 == 0L -> "${minutes / 60}小时"
+        else -> "${minutes / 60}小时${minutes % 60}分"
+    }
+}
+
+private fun dateLabel(ms: Long, nowMillis: Long): String {
+    val today = dayOf(nowMillis)
+    return when (val date = dayOf(ms)) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        else -> shortDate.format(date)
+    }
+}
+
+internal fun Show.operaMeta(query: String, nowMillis: Long = System.currentTimeMillis()) = posterMeta(query, nowMillis)
+internal fun Show.cinemaMeta(query: String, nowMillis: Long = System.currentTimeMillis()) = posterMeta(query, nowMillis)
+
+private fun Show.posterMeta(query: String, nowMillis: Long): String {
+    matchedEpisode(query)?.let { return "匹配 · " + it.name.substringBeforeLast('.').replace('_', ' ') }
+    val pinnedSuffix = if (pinned) " · 已置顶" else ""
+    if (isUnwatched) {
+        val date = when {
+            isNewUnwatched(nowMillis) -> dateLabel(freshAddedAt, nowMillis).let {
+                it + if (it.first().isDigit()) " 新加入" else "新加入"
+            }
+            freshAddedAt > 0 -> shortDate.format(dayOf(freshAddedAt)) + " 收录"
+            else -> null
+        }
+        val length = if (episodes.size > 1) "共 ${episodes.size} 集" else durationLabel(resume.duration).ifBlank { null }
+        return listOfNotNull(date, length).joinToString(" · ").ifBlank { "尚未观看" } + pinnedSuffix
+    }
+    val watch = recent ?: return ""
+    if (isFrequent) {
+        val plays = if (episodes.size > 1) "重看 $totalReplays 次" else "看过 $maxEpisodePlays 遍"
+        return "$plays · 上次观看 ${dateLabel(watch.updated, nowMillis)}$pinnedSuffix"
+    }
+    resumeWatch?.let { return "看到 ${it.progressLabel()} · 上次观看 ${dateLabel(it.updated, nowMillis)}" }
+    return if (watch.ended) "已看完 ✓ · " + shortDate.format(dayOf(watch.updated))
+        else "看过 $maxEpisodePlays 遍 · 上次观看 ${dateLabel(watch.updated, nowMillis)}"
 }
 
 @Composable fun LibraryPoster(
     item: Spotlight, modifier: Modifier, initial: Boolean = false, portrait: Boolean = false,
-    resume: Boolean = false, compact: Boolean = false, query: String = "", focus: () -> Unit = {}, click: () -> Unit
+    resume: Boolean = false, compact: Boolean = false, query: String = "", focus: () -> Unit = {},
+    nowMillis: Long = System.currentTimeMillis(), imageHeight: Dp? = null, click: () -> Unit
 ) {
     val show = item.show
-    val opera = show.resume.kind == OPERA
-    val meta = if (compact) show.compactMeta() else if (opera) show.operaMeta(query) else listOfNotNull(item.movie?.year?.takeIf(String::isNotBlank),
-        show.subtitle().takeIf(String::isNotBlank)).joinToString("   ·   ")
-    val match = if (opera && query.isNotBlank()) show.matchedEpisode(query) else null
+    val opera = show.kind == OPERA
+    val meta = when {
+        compact -> show.compactMeta()
+        opera -> show.operaMeta(query, nowMillis)
+        else -> show.cinemaMeta(query, nowMillis)
+    }
+    val match = show.matchedEpisode(query)
     val picture: @Composable BoxScope.() -> Unit = {
         Artwork(show.title, if (opera) "潮剧" else "影院", when {
-            portrait -> item.cover
             match != null -> artwork(match.thumbnail, item.scene)
+            portrait -> item.cover
             else -> item.scene
         }, portrait, caption = !resume)
         if (resume) {
             Box(Modifier.matchParentSize().background(bottomScrim))
-            Label(show.title, Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 12.dp, bottom = 19.dp))
-        } else if (opera) {
-            Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (show.pinned) Label("★ 常看", Modifier
-                    .background(Color.Black.copy(.58f), RoundedCornerShape(6.dp))
-                    .background(CinemaGold.copy(.24f), RoundedCornerShape(6.dp))
-                    .border(.5.dp, CinemaGold.copy(.40f), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp), type = Type.Badge, color = CinemaGold, size = 11)
-                if (show.episodes.size > 1) Badge("${show.episodes.size} 集")
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 12.dp, bottom = 17.dp)) {
+                Label(show.title)
+                show.resumeWatch?.let { Label(it.resumeLabel(), type = Type.Meta, size = 12) }
             }
-        } else if (!item.movie?.rating.isNullOrBlank()) {
-            Badge(item.movie!!.rating, icon = Symbol.Star, modifier = Modifier.align(Alignment.TopEnd).padding(9.dp))
         }
-        WatchProgress(if (resume) show.resumeWatch else show.recent?.takeIf { match == null || it.fid == match.fid })
+        val badge = show.posterBadge(nowMillis)
+        val rating = item.movie?.rating.orEmpty()
+        val right = when {
+            !opera && rating.isNotBlank() -> "★ $rating"
+            show.episodes.size > 1 -> "共 ${show.episodes.size} 集"
+            else -> ""
+        }
+        Row(Modifier.fillMaxWidth().padding(7.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.weight(1f)) {
+                if (badge != null) StatusBadge(badge.text, badge.tone, leading = badge.leading)
+            }
+            if (right.isNotEmpty()) StatusBadge(right, BadgeTone.Info)
+        }
+        val progress = if (match != null) show.watch(match)?.takeIf { match.isInProgress(it) } else show.resumeWatch
+        WatchProgress(progress)
     }
-    if (resume) TvOsCard(click, modifier.aspectRatio(16f / 9), initial, focus = { if (it) focus() }, content = picture)
-    else TitledCard(show.title, click, modifier, meta, initial, portrait = portrait, focus = focus, content = picture)
+    if (resume) {
+        val bounds = if (imageHeight == null) modifier.aspectRatio(16f / 9) else modifier.height(imageHeight)
+        TvOsCard(click, bounds, initial, focus = { if (it) focus() }, content = picture)
+    } else TitledCard(show.title, click, modifier, meta, initial, portrait = portrait, imageHeight = imageHeight,
+        focus = focus, content = picture)
 }

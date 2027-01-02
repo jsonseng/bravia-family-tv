@@ -70,9 +70,11 @@ internal class PlaybackPrewarmer(private val app: BraviaFamilyApp) {
     }
 
     fun take(video: Entry, speed: SessionSpeed, restart: Boolean): Playback {
+        // A new composition can take the next item before the old onDispose runs.
+        playing?.release()
         val matching = parked?.takeIf {
-            !restart && !it.failed && it.version == video.version(store.account) &&
-                it.initialPosition == resumePosition(app.repo.catalog.value.watches[video.fid], false)
+            !it.failed && !it.ended && it.version == video.version(store.account) &&
+                it.initialPosition == resumePosition(app.repo.catalog.value.watches[video.fid], restart)
         }
         if (matching != null) parked = null
         clear()

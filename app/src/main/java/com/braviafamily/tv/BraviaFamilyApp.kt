@@ -43,7 +43,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
     val settings by lazy { SettingsStore(this) }
     val hdmi by lazy { HdmiInputSwitcher(this) }
     private val db by lazy { Room.databaseBuilder(this, FamilyDatabase::class.java, "family.db")
-        .addMigrations(MIGRATION_1_2).build().library() }
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().library() }
     internal val fast by lazy { com.braviafamily.tv.player.PlaybackPrewarmer(this) }
     val api by lazy {
         QuarkApiClient(QuarkCookieStore(settings.secret("quark")) { settings.store("quark", it) }).also {
@@ -52,7 +52,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
         }
     }
     val repo by lazy { MediaSyncRepository(db, settings, api, scope) }
-    private val saves = Channel<Watch>(Channel.UNLIMITED)
+    private val saves = Channel<ProgressUpdate>(Channel.UNLIMITED)
     var homePressed = false
 
     override fun onCreate() {
@@ -63,7 +63,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
             addAction(Intent.ACTION_SCREEN_ON)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch(Dispatchers.IO) {
-            for (item in saves) db.save(item)
+            for (item in saves) db.saveProgress(item)
         }
         scope.launch(Dispatchers.IO) {
             if (api.cookies.value.isNotEmpty()) runCatching { api.member() }
@@ -71,7 +71,7 @@ class BraviaFamilyApp : Application(), ImageLoaderFactory {
         }
     }
 
-    fun save(item: Watch) { saves.trySend(item) }
+    fun save(item: ProgressUpdate) { saves.trySend(item) }
 
     private val network get() = getSystemService(ConnectivityManager::class.java)
     fun ip(): String? = network.getLinkProperties(network.activeNetwork)?.linkAddresses

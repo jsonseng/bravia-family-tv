@@ -1,6 +1,7 @@
 package com.braviafamily.tv.player
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.*
 import androidx.media3.common.*
@@ -10,6 +11,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import com.braviafamily.tv.data.quark.DriveStatus
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import com.braviafamily.tv.BraviaFamilyApp
 import com.braviafamily.tv.data.db.Entry
 import com.braviafamily.tv.data.db.Watch
@@ -142,6 +144,8 @@ internal class Playback(
     val initialPosition = resumePosition(previous, restart)
     private val budget = WarmBudget(warm)
     private val clicked = CompletableDeferred<Unit>()
+    private var counter = PlaybackCounter()
+    private var soughtToEnd = false
     private var started = false
     private var released = false
     private var invalidAccount = false
@@ -183,6 +187,7 @@ internal class Playback(
     val videoWidth get() = display.width
     val videoHeight get() = display.height
     val speed get() = sessionSpeed.value
+    val canSwitch get() = !invalidAccount && !released && version.account == fast.store.account
     fun setSpeed(speed: Float) = sessionSpeed.select(speed, player::setPlaybackSpeed)
     var transcodingWait by mutableStateOf<TranscodingWait?>(null)
         private set
@@ -212,7 +217,19 @@ internal class Playback(
         }.onFailure { detachPreview() }
     }
 
-    fun detachPreview() {
+    // take() can release this session before Compose disposes its AndroidView.
+    private var attachedView: PlayerView? = null
+    fun bindView(view: PlayerView?) {
+        if (attachedView === view) return
+        attachedView?.player = null
+        attachedView = view
+        if (view != null) {
+            view.player = player
+            detachPreview()
+        }
+    }
+
+    private fun detachPreview() {
         previewSurface?.release()
         previewSurface = null
         previewTexture?.release()
@@ -421,7 +438,7 @@ internal class Playback(
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         playing = isPlaying
-        if (!isPlaying) save()
+        if (isPlaying) tick() else save()
     }
 
     override fun onPlaybackStateChanged(state: Int) {
@@ -430,21 +447,28 @@ internal class Playback(
             Player.STATE_IDLE -> Unit
             Player.STATE_BUFFERING -> status = "正在缓冲…"
             Player.STATE_READY -> { display = display.copy(ready = true); status = ""; tick() }
-            Player.STATE_ENDED -> { ended = true; save() }
+            Player.STATE_ENDED -> {
+                status = ""
+                firstFramePending = false
+                ended = true
+                record(save = true, naturalEnd = !soughtToEnd)
+            }
         }
     }
 
-    fun tick() {
-        if (!loaded) return
-        position = player.currentPosition.coerceAtLeast(0)
-        if (player.duration > 0) duration = player.duration
-        report?.invoke("tick", position)
-    }
+    fun tick() = record(save = false)
+    fun save() = record(save = true)
 
-    fun save() {
-        if (warm || released || invalidAccount) return
-        tick()
-        if (position > 0 || ended) app.save(Watch(video.fid, position, duration, ended = ended))
+    private fun record(save: Boolean, naturalEnd: Boolean = false) {
+        if (released || invalidAccount) return
+        if (loaded) {
+            position = player.currentPosition.coerceAtLeast(0)
+            if (player.duration > 0) duration = player.duration
+            report?.invoke("tick", position)
+        }
+        if (warm) return
+        val watch = Watch(video.fid, position, duration, ended = ended)
+        counter.update(SystemClock.elapsedRealtime(), loaded && player.isPlaying, watch, save, naturalEnd)?.let(app::save)
     }
 
     private fun notifyViewer(message: String) {
@@ -482,6 +506,7 @@ internal class Playback(
 
     fun accountLost() {
         invalidAccount = true
+        ended = false
         loading?.cancel()
         verifying?.cancel()
         budget.cancel()
@@ -499,7 +524,11 @@ internal class Playback(
             prepare(Attempt(attempt.quality, position, true))
             return
         }
-        if (ended) { seek(-position); wanted = true } else wanted = !wanted
+        if (ended) {
+            counter = PlaybackCounter()
+            seek(-position)
+            wanted = true
+        } else wanted = !wanted
         if (loaded) player.playWhenReady = wanted && foreground && !awaitingPicture
         if (!wanted) save()
     }
@@ -508,12 +537,14 @@ internal class Playback(
         ended = false
         val before = position
         position = seekTarget(position, duration, delta)
+        soughtToEnd = duration > 0 && position >= duration
         report?.invoke("seek", position)
         if (loaded) player.seekTo(position)
         return position - before
     }
 
     fun visible(value: Boolean) {
+        if (released) return
         foreground = value
         if (loaded) player.playWhenReady = value && wanted && !awaitingPicture
         if (!value) save()
@@ -528,6 +559,8 @@ internal class Playback(
         scope.cancel()
         report?.invoke("release", position)
         player.removeListener(this)
+        bindView(null)
+        player.stop()
         player.release()
         detachPreview()
     }

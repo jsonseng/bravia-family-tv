@@ -22,7 +22,7 @@ The preferred launch uses a passthrough channel URI. A configured Sony local con
 6. Each preparation clears the old video size. The ready badge uses Media3 video dimensions with a single selected video track as fallback. Its resolution class uses either dimension to accommodate wide pictures. The player screen owns the speed above the episode key and applies it on every media change. Leaving the screen discards the speed.
 7. The player saves positions in milliseconds during playback and on pause or exit. Large files stream directly to the device. Coil downsamples images, and a separate client strips authorization and cookies from public artwork requests and CDN redirects. Only direct HTTPS GETs to the drive's three video still endpoints matching the current index can use the scoped drive session. Their disk cache is disabled. The home shelf uses only synced videos. The existing thumbnail column stores ordered HTTPS alternatives separated by newlines, so older single-URL rows remain usable. Folder previews use visible descendant videos.
 
-## Startup and cache lifetime in v1.4.1
+## Startup and cache lifetime
 
 - One focused card or the current detail page may own a silent player after 350 ms. A click for the same file revision and resume position takes over its request, extractor, decoder and buffers. A different selection, leaving the screen or 45 seconds of inactivity releases the parked player. It cannot write viewing history. HLS preparation waits for confirmation after resolving the link.
 - The Media3 data source limits speculative network reads to a leading MP4 index (up to 18 MiB) plus 4 MiB. It uses the server's index size or reads the initial box headers. The loader waits at the limit until confirmation or cancellation. A paused preview can decode its first frame to a detached surface before the real view takes over. When decoding is unfinished at handoff, playback waits for a visible frame with a four-second fallback for renderers that need a running clock. Media3 chooses the correct Range for the resume position. The first request can include the entire index even if only a few seconds of samples are needed.
@@ -40,9 +40,17 @@ The same-origin paired `POST /api/cache/clear` returns those four fields and `fr
 
 The hub checks elapsed time since the last successful sync of its own channel. The cooldown is 30 seconds on entry, 20 seconds on selecting the directory tab or moving up a folder, and 60 seconds on resume. A manual refresh bypasses the cooldown and makes any ongoing scan visible. Settings and the mobile console can request both channels.
 
-`LibrarySnapshot` publishes the catalog, settings and derived shows together. Stable keys preserve card focus and scroll anchors during refresh. If a folder disappears, the hub uses the nearest surviving ancestor. An explicit sort change returns to the first row.
+`LibrarySnapshot` publishes the catalog, settings and derived shows together. Stable keys preserve card focus and scroll anchors during refresh. If a folder disappears, the hub uses the nearest surviving ancestor. Search checks display titles and original episode filenames, ignoring case, whitespace and underscores.
 
-Room migration 1 → 2 adds `createdAt` and `updatedAt` to `Entry`, both in milliseconds with zero for unknown values. Each group uses the latest cloud creation time across its episodes, using the update time for entries without a creation time. Smart order ranks pinned titles, latest watch time (including completed episodes), addition time, Chinese title and stable ID. Newest-first and title-only orders share the same tie breakers. Resume prefers the last unfinished episode, then the latest watched episode or the first episode. Search checks display titles and original episode filenames, ignoring case, whitespace and underscores.
+Room migration 1 → 2 adds cloud timestamps to `Entry`. Migration 2 → 3 adds `firstSeenAt`. Existing rows and the initial scan keep zero. Later scans preserve each file's value and timestamp new videos. An episode uses the later of local discovery and cloud creation, falling back to the cloud update time if creation is unknown. The newest episode determines the group's date.
+
+Each channel remembers its own sort. Smart order places unwatched additions from the last 14 days first, then other unwatched titles, unfinished titles, frequent titles and the remaining history. Users can also sort by date, replay activity or Chinese title. A pin or a second play of any one episode qualifies the group for the frequent shelf. Resume prefers the latest unfinished episode, then the next unwatched episode after the last completed one, then the first episode.
+
+## Watch history and playback queues
+
+Room v3 adds `playCount` and `completedCount` to `Watch`. Migration and old version 1 backups infer one play for a finished item or a positive position, and one completion for a finished item. For new sessions, `PlaybackCounter` measures actual playing time. It counts a play once after 15 seconds, sooner for clips under 30 seconds or on natural completion. Replaying starts a new count. The DAO merges increments and progress in a transaction.
+
+`PlaybackQueue` freezes the selected order and deduplicates by channel and file ID. Opera can continue across shows. Cinema stays within a title unless playback started from a folder. Folder queues use natural episode order. Every switch checks the latest visible catalog and skips missing or hidden items without wrapping. Completed items restart at zero. The five-second prompt and manual controls share a switch guard. Back closes an open menu, cancels a visible prompt or saves progress and exits.
 
 ## Rendering
 

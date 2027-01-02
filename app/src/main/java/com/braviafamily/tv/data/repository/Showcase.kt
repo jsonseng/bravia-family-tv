@@ -21,11 +21,11 @@ fun Show.spotlight(data: Catalog): Spotlight {
 }
 
 fun List<Show>.featured() = sortedWith(
-    compareByDescending<Show> { it.resumeWatch?.takeUnless { w -> w.ended }?.updated ?: 0L }
+    compareByDescending<Show> { it.resumeWatch?.updated ?: 0L }
         .thenByDescending { it.pinned }
 )
 
-fun List<Show>.upNext() = filter { it.resumeWatch?.ended == false }.sortedByDescending { it.resumeWatch?.updated }
+fun List<Show>.upNext() = filter { it.hasInProgress }.sortedByDescending { it.resumeWatch?.updated }
 
 const val PREVIEW_LIMIT = 3
 

@@ -27,6 +27,14 @@ val OperaGreen = Color(0xff30d158)
 val CinemaGold = Color(0xffffd60a)
 val KeyColors = listOf(Television, OperaGreen, CinemaGold, Color(0xff409cff))
 
+enum class BadgeTone(val fill: Color, val edge: Color, val ink: Color, val dot: Color?) {
+    Frequent(Color(0xff231907).copy(.86f), CinemaGold.copy(.48f), Color(0xfffff3cc), CinemaGold),
+    Fresh(Color(0xff0a1f14).copy(.84f), OperaGreen.copy(.50f), Color(0xffebfdf0), OperaGreen),
+    Unseen(Color(0xff0e131d).copy(.78f), Color.White.copy(.24f), TextPrimary.copy(.94f), Color(0xff64d2ff).copy(.88f)),
+    NewEpisode(Color(0xff0d192b).copy(.82f), Color(0xff409cff).copy(.46f), Color(0xffe5f2ff), Color(0xff409cff)),
+    Info(CanvasDeep.copy(.66f), Color.White.copy(.16f), TextPrimary, null)
+}
+
 val DockGlassFill = Brush.verticalGradient(listOf(Color.White.copy(.16f), Color.White.copy(.07f)))
 val DockEdge = Brush.verticalGradient(listOf(Color.White.copy(.34f), Color.White.copy(.08f)))
 val CardEdge = Brush.verticalGradient(listOf(Color.White.copy(.56f), Color.White.copy(.14f)))

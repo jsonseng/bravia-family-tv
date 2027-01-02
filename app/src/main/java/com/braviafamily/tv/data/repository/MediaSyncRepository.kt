@@ -92,7 +92,7 @@ class MediaSyncRepository(
                 previous.copy(catalog = data)
             } else LibrarySnapshot(data, config,
                 data.shows(OPERA, config.opera.map { it.fid }.toSet(), sort = config.operaSort),
-                data.shows(CINEMA, config.cinema.map { it.fid }.toSet()))
+                data.shows(CINEMA, config.cinema.map { it.fid }.toSet(), sort = config.cinemaSort))
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, LibrarySnapshot())
 
     private val channels = listOf(OPERA, CINEMA).associateWith { ChannelSync(settings.lastSuccess(it)) }

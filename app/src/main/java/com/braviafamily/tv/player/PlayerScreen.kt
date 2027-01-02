@@ -16,6 +16,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -27,9 +28,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.media3.common.*
 import androidx.media3.ui.PlayerView
 import com.braviafamily.tv.BraviaFamilyApp
-import com.braviafamily.tv.data.db.Entry
+import com.braviafamily.tv.data.db.Watch
 import com.braviafamily.tv.data.db.OPERA
-import com.braviafamily.tv.data.repository.Show
+import com.braviafamily.tv.data.repository.*
 import com.braviafamily.tv.ui.*
 import com.braviafamily.tv.ui.theme.*
 import kotlinx.coroutines.delay
@@ -40,13 +41,19 @@ private enum class Menu(val title: String, val icon: Symbol) {
     Speed("倍速", Symbol.Speed), Audio("音轨", Symbol.Audio), Captions("字幕", Symbol.Captions)
 }
 
-@Composable fun PlayerScreen(app: BraviaFamilyApp, show: Show, initial: Entry, restart: Boolean, back: () -> Unit) {
-    var file by remember { mutableStateOf(initial) }
-    var fromStart by remember { mutableStateOf(restart) }
+@Composable fun PlayerScreen(app: BraviaFamilyApp, start: PlaybackStart, snapshot: LibrarySnapshot, back: () -> Unit) {
+    val queue = start.queue
+    var current by remember(queue) { mutableStateOf(start.initial) }
+    var fromStart by remember(queue) { mutableStateOf(start.restart) }
     val speed = remember { SessionSpeed() }
-    key(file.fid) {
+    val file = current.file
+    val shows = snapshot.channelShows(file.kind)
+    val visibleItems = remember(shows) { shows.visibleItems() }
+    val item = visibleItems[file.key] ?: current
+    val currentIndex = remember(queue, file.kind, file.fid) { queue.indexOf(file.key) }
+    val next = remember(queue, file.kind, file.fid, visibleItems) { queue.next(currentIndex, visibleItems) }
+    key(file.kind, file.fid) {
         val session = remember { app.fast.take(file, speed, fromStart) }
-        val next = remember { show.episodes.getOrNull(show.episodes.indexOf(file) + 1) }
         val focus = remember { FocusRequester() }
         var menu by remember { mutableStateOf<Menu?>(null) }
         var control by remember { mutableStateOf(Menu.Episodes) }
@@ -56,26 +63,42 @@ private enum class Menu(val title: String, val icon: Symbol) {
         var skip by remember { mutableLongStateOf(0) }
         var visible by remember { mutableStateOf(true) }
         var cancelled by remember { mutableStateOf(false) }
-        val prompt = session.ended && next != null && visible && !cancelled && menu == null
-        fun select(target: Entry) {
-            menu = null
-            fromStart = false
-            if (target == file) {
+        val backKey = remember { PlayerBackKey() }
+        val guard = remember { SwitchGuard() }
+        val prompt = shouldPrompt(session.ended, session.failed, next != null, visible, cancelled, menu != null, session.canSwitch)
+        fun cancelPrompt() {
+            guard.cancel()
+            cancelled = true
+        }
+        fun select(target: QueueItem? = null, automatic: Boolean = false) {
+            if (!visible || !session.canSwitch || session.failed) return
+            if (automatic && (!session.ended || menu != null || cancelled)) return
+            val latest = app.repo.snapshot.value
+            val live = latest.channelShows(file.kind).visibleItems()
+            val choice = if (target == null) queue.next(currentIndex, live) else live[target.key]
+            if (choice == null) return
+            if (choice.key == file.key) {
+                menu = null
                 if (session.ended) session.toggle()
-            } else file = target
+                return
+            }
+            if (!guard.claim(automatic)) return
+            menu = null
+            fromStart = latest.catalog.watches[choice.file.fid]?.ended == true
+            current = choice
         }
         DisposableEffect(session) {
             session.start()
-            onDispose { session.release() }
+            onDispose { guard.cancel(); session.release() }
         }
         LifecycleResumeEffect(session) {
             visible = true
             session.visible(true)
             onPauseOrDispose { visible = false; session.visible(false) }
         }
-        LaunchedEffect(menu, prompt, session.failed, wait != null) {
+        LaunchedEffect(menu, prompt, session.failed, session.ended, wait != null) {
             if (wait != null) menu = null
-            else if (menu == null && !prompt && !session.failed) focus.requestFocus()
+            else if (menu == null && !prompt && !session.failed && !session.ended) focus.requestFocus()
         }
         LaunchedEffect(session) {
             while (true) { delay(250); session.tick() }
@@ -87,24 +110,30 @@ private enum class Menu(val title: String, val icon: Symbol) {
             delay(2300)
             hud = false
         }
-        LaunchedEffect(session.ended) { if (!session.ended) cancelled = false }
-        fun dismissMenu() {
-            menu = if (menu == Menu.Controls || session.failed) null else Menu.Controls
-            interaction++
+        LaunchedEffect(session.ended) {
+            if (!session.ended) { cancelled = false; guard.allowReplay() }
         }
-        BackHandler {
-            if (menu != null && wait == null) dismissMenu()
-            else { session.save(); back() }
+        fun handleBack(action: PlayerBackAction) {
+            when (action) {
+                PlayerBackAction.CloseMenu -> { menu = null; interaction++ }
+                PlayerBackAction.CancelCountdown -> cancelPrompt()
+                PlayerBackAction.Exit -> { guard.cancel(); session.save(); back() }
+            }
         }
+        val backAction = playerBackAction(menu != null, prompt)
+        BackHandler { handleBack(backAction) }
         Box(Modifier.fillMaxSize().background(CanvasBlack).focusRequester(focus)
             .onPreviewKeyEvent { e ->
                 val key = e.nativeKeyEvent
-                if (wait != null) return@onPreviewKeyEvent false
-                // A focused child may otherwise consume Back just to move focus to its parent.
-                if (key.keyCode == KeyEvent.KEYCODE_BACK && menu != null) {
-                    if (key.action == KeyEvent.ACTION_UP) dismissMenu()
+                // Consume both halves even when the focused child changes from Up Next to Replay.
+                if (key.keyCode == KeyEvent.KEYCODE_BACK) {
+                    when (key.action) {
+                        KeyEvent.ACTION_DOWN -> backKey.down(backAction, key.repeatCount)?.let(::handleBack)
+                        KeyEvent.ACTION_UP -> backKey.up(key.isCanceled)?.let(::handleBack)
+                    }
                     return@onPreviewKeyEvent true
                 }
+                if (wait != null) return@onPreviewKeyEvent false
                 if (menu != null || key.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 if (session.failed && key.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP,
                         KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU)) {
@@ -112,6 +141,8 @@ private enum class Menu(val title: String, val icon: Symbol) {
                     return@onPreviewKeyEvent true
                 }
                 if (prompt || session.failed) return@onPreviewKeyEvent false
+                if (session.ended && key.keyCode !in listOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN)) return@onPreviewKeyEvent false
                 when (key.keyCode) {
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                         if (key.repeatCount == 0) session.toggle()
@@ -139,14 +170,15 @@ private enum class Menu(val title: String, val icon: Symbol) {
                     type = Type.Body, size = 15, color = TextPrimary)
             }
             if (prompt && next != null) {
-                UpNext(next, Modifier.align(Alignment.BottomEnd).padding(36.dp), { select(next) }) { cancelled = true }
+                UpNext(item, next, snapshot.catalog.watches[next.file.fid],
+                    Modifier.align(Alignment.BottomEnd).padding(36.dp), { select(automatic = true) }, ::cancelPrompt)
             } else if (hud || !session.playing || menu != null) {
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(hudGradient)
                     .padding(start = 48.dp, end = 48.dp, top = if (skip == 0L) 78.dp else 40.dp, bottom = 25.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Label(show.title, Modifier.widthIn(max = 380.dp), Type.Page, size = 23, weight = FontWeight.Bold)
-                        if (show.episodes.size > 1) Label(episodeLabel(file), Modifier.widthIn(max = 140.dp), Type.Meta)
+                        Label(item.showTitle, Modifier.widthIn(max = 380.dp), Type.Page, size = 23, weight = FontWeight.Bold)
+                        if (item.showEpisodeCount > 1) Label(episodeLabel(file), Modifier.widthIn(max = 140.dp), Type.Meta)
                         if (wait != null) PlayerBadge("准备中")
                         else if (session.quality.isNotBlank()) {
                             if (session.premium) PlayerBadge(session.quality, CinemaGold, CinemaGold.copy(.20f))
@@ -157,12 +189,17 @@ private enum class Menu(val title: String, val icon: Symbol) {
                     }
                     Timeline(session, skip)
                     if (wait != null) Spacer(Modifier.height(40.dp))
-                    else menu?.let { current ->
-                        Drawer(current, control, session, show, { target ->
+                    else if (session.ended && menu == null && !session.failed) {
+                        Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Pill("重播本集", icon = Symbol.Play, initial = true) { session.toggle() }
+                            if (next != null) Pill(nextLabel(item, next), icon = Symbol.Forward) { select() }
+                        }
+                    } else menu?.let { activeMenu ->
+                        Drawer(activeMenu, control, session, queue, item, next, visibleItems, snapshot.catalog.watches, { target ->
                             if (target != null && target != Menu.Controls) control = target
                             menu = target
                             interaction++
-                        }, ::select)
+                        }) { select(it) }
                     }
                 }
             }
@@ -184,10 +221,9 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46
             useController = false
             isFocusable = false
             keepScreenOn = true
-            player = session.player
-            session.detachPreview()
+            session.bindView(this)
         }
-    }, modifier = Modifier.fillMaxSize(), onRelease = { it.player = null })
+    }, modifier = Modifier.fillMaxSize(), onRelease = { session.bindView(null) })
 }
 
 // Keep both reads of the ticking state inside the time display, away from the native view and menu.
@@ -278,17 +314,54 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46
     }
 }
 
-@Composable private fun UpNext(next: Entry, modifier: Modifier, play: () -> Unit, cancel: () -> Unit) {
-    var seconds by remember { mutableIntStateOf(5) }
-    LaunchedEffect(next) {
-        for (n in 5 downTo 1) { seconds = n; delay(1000) }
-        play()
+internal fun QueueItem.titleFor(current: QueueItem) =
+    if (showId == current.showId) episodeLabel(file) else showTitle
+
+internal fun QueueItem.upNextMeta(current: QueueItem, watch: Watch?, nowMillis: Long): String {
+    val sameShow = showId == current.showId
+    val status = when {
+        watch != null && file.isInProgress(watch) -> watch.resumeLabel()
+        file.isMeaningfullyWatched(watch) -> "已看"
+        !sameShow && file.freshAddedAt > 0 && file.freshAddedAt >= nowMillis - NEW_WINDOW_MS -> "新入未看"
+        else -> "未看"
     }
-    Column(modifier.width(310.dp).glass(RoundedCornerShape(20.dp), CanvasDeep.copy(.82f)).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Label("下一集 · $seconds 秒后自动播放", type = Type.Section)
-        Label(episodeLabel(next), type = Type.Meta)
-        Progress(seconds / 5f)
+    val number = if (sameShow && showEpisodeCount > 1) "第 ${episodeIndexInShow + 1}/$showEpisodeCount 集" else ""
+    val length = durationLabel(watch?.duration?.takeIf { it > 0 } ?: file.duration)
+    return listOf(number, status, length).filter(String::isNotBlank).joinToString(" · ")
+}
+
+@Composable private fun UpNext(
+    current: QueueItem, next: QueueItem, watch: Watch?, modifier: Modifier, play: () -> Unit, cancel: () -> Unit
+) {
+    val sameShow = current.showId == next.showId
+    val file = next.file
+    var progress by remember(next.key) { mutableFloatStateOf(1f) }
+    val seconds by remember(next.key) { derivedStateOf { kotlin.math.ceil(progress * 5f).toInt().coerceAtLeast(1) } }
+    val latestPlay by rememberUpdatedState(play)
+    LaunchedEffect(next.key) {
+        nextCountdown({ withFrameMillis { it } }, { progress = it }) { latestPlay() }
+    }
+    Column(modifier.width(348.dp).background(Color(0xff0b0e16).copy(.88f), RoundedCornerShape(20.dp))
+        .topLight(20.dp, .75.dp, .34f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Dot(if (sameShow) OperaGreen else CinemaGold, 5.dp)
+            Label(if (sameShow) "下一集" else if (file.kind == OPERA) "下一部潮剧" else "下一部",
+                size = 15, weight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Label("$seconds 秒后自动播放", type = Type.Meta, size = 13)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(9.dp)).artworkFill(next.showTitle)) {
+                RemotePhoto(file.thumbnail)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Label(remember(current.key, next) { next.titleFor(current) }, size = 16, lines = 2, weight = FontWeight.SemiBold)
+                Label(remember(current.key, next, watch) { next.upNextMeta(current, watch, System.currentTimeMillis()) },
+                    type = Type.Meta, size = 12, lines = 2)
+            }
+        }
+        Progress(progress)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Pill("立即播放", icon = Symbol.Play, initial = true, click = play)
             Pill("取消", click = cancel)
@@ -296,22 +369,32 @@ private val hudGradient = Brush.verticalGradient(0f to CanvasBlack.copy(0f), .46
     }
 }
 
-private data class Option(val name: String, val icon: Symbol?, val selected: Boolean, val run: () -> Unit)
+private data class Option(val name: String, val icon: Symbol?, val selected: Boolean, val run: () -> Unit,
+                          val queueStatus: String? = null)
 
 @Composable private fun PlayerPill(item: Option, initial: Boolean, segment: Boolean = true) {
-    Control(item.run, Modifier.widthIn(max = 340.dp), initial, item.selected, segment = segment) { ink, active ->
+    val maxWidth = if (item.queueStatus == null) 340.dp else 248.dp
+    Control(item.run, Modifier.widthIn(max = maxWidth), initial, item.selected, segment = segment) { ink, active ->
         Row(Modifier.padding(horizontal = if (segment) 13.dp else 16.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val icon = if (item.selected) Symbol.Check else item.icon
             if (icon != null) Glyph(icon, 16.dp, tint = ink)
-            Label(item.name, size = 13, color = if (!active && segment && !item.selected) TextPrimary.copy(.84f) else ink,
-                weight = if (active) FontWeight.Bold else FontWeight.Medium)
+            val color = if (!active && segment && !item.selected) TextPrimary.copy(.84f) else ink
+            val weight = if (active) FontWeight.Bold else FontWeight.Medium
+            // Only the title may ellipsize. Keep the watched state visible even for long filenames.
+            val title = if (item.queueStatus == null) Modifier else Modifier.weight(1f, fill = false)
+            Label(item.name, title, size = 13, color = color, weight = weight)
+            item.queueStatus?.let { Label("· $it", size = 13, color = color, weight = weight) }
         }
     }
 }
 
+private fun nextLabel(current: QueueItem, next: QueueItem) = if (current.showId == next.showId) "下一集" else "下一部"
+
 @Composable private fun Drawer(
-    menu: Menu, control: Menu, playback: Playback, show: Show, navigate: (Menu?) -> Unit, play: (Entry) -> Unit
+    menu: Menu, control: Menu, playback: Playback, queue: PlaybackQueue, current: QueueItem,
+    next: QueueItem?, visible: Map<FileKey, QueueItem>, watches: Map<String, Watch>,
+    navigate: (Menu?) -> Unit, play: (QueueItem?) -> Unit
 ) {
     val player = playback.player
     val entries = mutableListOf<Option>()
@@ -321,17 +404,26 @@ private data class Option(val name: String, val icon: Symbol?, val selected: Boo
     when (menu) {
         Menu.Controls -> {
             Menu.entries.drop(1).forEach {
-                val title = if (it == Menu.Speed && playback.speed != 1f) "${playback.speed}x 倍速" else it.title
+                val title = when {
+                    it == Menu.Speed && playback.speed != 1f -> "${playback.speed}x 倍速"
+                    it == Menu.Episodes && queue.spansShows -> "播放队列"
+                    else -> it.title
+                }
                 action(title, it.icon) { navigate(it) }
             }
             if (playback.video.kind != OPERA) {
                 action("跳过片头", Symbol.Forward) { playback.seek(90_000); navigate(null) }
-                val next = show.episodes.getOrNull(show.episodes.indexOf(playback.video) + 1)
-                if (next != null) action("跳过片尾", Symbol.Forward) { play(next) }
+                if (next != null) action("跳过片尾", Symbol.Forward) { play(null) }
             }
+            if (next != null) action(nextLabel(current, next), Symbol.Forward) { play(null) }
         }
-        Menu.Episodes -> show.episodes.forEach { file ->
-            action(episodeLabel(file), selected = playback.video == file) { play(file) }
+        Menu.Episodes -> queue.items.forEach { original ->
+            val item = visible[original.key] ?: return@forEach
+            val file = item.file
+            val episode = if (current.showId != item.showId && item.showEpisodeCount > 1)
+                "第 ${item.episodeIndexInShow + 1} 集 · " else ""
+            val status = if (file.isMeaningfullyWatched(watches[file.fid])) "已看" else "未看"
+            entries.add(Option(item.titleFor(current), null, current.key == item.key, { play(item) }, episode + status))
         }
         Menu.Speed -> playbackSpeeds.forEach { speed ->
             action(if (speed == 1f) "1.0x 正常" else "${speed}x", selected = playback.speed == speed) {

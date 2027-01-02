@@ -19,20 +19,20 @@ class OperaLibraryTest {
         Entry(OPERA, "part2", "album", "02_测试乙_ABC.mp4", createdAt = 400)
     )
     private val data = Catalog(files, mapOf(
-        "part1" to Watch("part1", 20, 40, 10),
-        "part2" to Watch("part2", 40, 40, 50, true),
+        "part1" to Watch("part1", 20_000, 40_000, 10),
+        "part2" to Watch("part2", 40_000, 40_000, 50, true),
         "seen" to Watch("seen", 30, 30, 45, true)
     ), mapOf("pin" to Curation("pin", "安", true)))
 
     @Test fun allOrdersAndStableTies() {
         fun ids(mode: OperaSort) = data.shows(OPERA, setOf(root.fid), sort = mode).map { it.id }
-        assertEquals(listOf("pin", "album", "seen", "z"), ids(OperaSort.SMART))
+        assertEquals(listOf("z", "pin", "album", "seen"), ids(OperaSort.SMART))
         assertEquals(listOf("z", "album", "seen", "pin"), ids(OperaSort.RECENT_ADDED))
         assertEquals(listOf("pin", "seen", "album", "z"), ids(OperaSort.TITLE))
         val ties = Catalog(listOf(files.first(), files.first().copy(fid = "a")))
         assertEquals(listOf("a","z"), ties.shows(OPERA, setOf(root.fid)).map { it.id })
         assertEquals(OperaSort.SMART, Gson().fromJson("{}", Settings::class.java).operaSort)
-        assertEquals(OperaSort.SMART, OperaSort.SMART.next().next().next())
+        assertEquals(OperaSort.SMART, OperaSort.SMART.next().next().next().next())
     }
 
     @Test fun groupKeepsLastWatchButResumesUnfinishedEpisodeAndSearchesOriginal() {
@@ -45,10 +45,10 @@ class OperaLibraryTest {
         assertTrue(album.matches("测试乙abc"))
         assertTrue(album.operaMeta("测试乙").contains("测试乙"))
         assertFalse(album.matches("无匹配"))
-        assertTrue(shows.first().matches("安"))
-        assertTrue(shows.first().matches("丁.mp4"))
+        assertTrue(shows.single { it.pinned }.matches("安"))
+        assertTrue(shows.single { it.pinned }.matches("丁.mp4"))
         val finished = data.copy(watches = data.watches - "part1")
-        assertEquals("part2", finished.shows(OPERA, setOf(root.fid))[1].resume.fid)
+        assertEquals("part1", finished.shows(OPERA, setOf(root.fid)).single { it.id == "album" }.resume.fid)
     }
 
     @Test fun folderOrderingAndAncestryAreDeterministic() {

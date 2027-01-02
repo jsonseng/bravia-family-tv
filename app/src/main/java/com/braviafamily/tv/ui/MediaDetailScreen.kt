@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,10 +20,11 @@ import com.braviafamily.tv.ui.theme.*
     val opera = show.resume.kind == OPERA
     val movie = if (opera) null else data.movies[show.title]
     val last = show.resume
-    WarmFocus(app, last)
+    var focused by remember(show.id) { mutableStateOf<Entry?>(null) }
+    WarmFocus(app, show.episodes.firstOrNull { it.fid == focused?.fid } ?: last)
     val pinned = data.edits[show.id]?.pinned == true
     val watch = data.watches[last.fid]
-    val resume = watch != null && !watch.ended
+    val now = remember(show) { System.currentTimeMillis() }
     val grid = rememberLazyGridState()
     Box(Modifier.fillMaxSize()) {
         if (!movie?.backdrop.isNullOrBlank()) Scene(Art.Cinema, movie!!.backdrop, .18f)
@@ -39,20 +41,29 @@ import com.braviafamily.tv.ui.theme.*
             Column {
                 Label(show.title, type = Type.Hero, size = 38, color = Color.White)
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    show.posterBadge(now)?.let { StatusBadge(it.text, it.tone, leading = it.leading) }
+                    if (show.episodes.size > 1 && show.unwatchedEpisodeCount > 0)
+                        InfoTag("余 ${show.unwatchedEpisodeCount} 集未看")
                     movie?.year?.takeIf(String::isNotBlank)?.let { InfoTag(it) }
                     movie?.rating?.takeIf(String::isNotBlank)?.let { InfoTag(it) }
                     InfoTag("共 ${show.episodes.size} 集")
-                    show.tags.take(4).forEach { InfoTag(it) }
+                    show.tags.take(if (show.episodes.size > 1) 2 else 4).forEach { InfoTag(it) }
                     InfoTag("自动选流")
                 }
                 Label(movie?.overview?.takeIf(String::isNotBlank)
                     ?: "夸克网盘 · 支持记忆续播、外挂字幕与画质切换",
                     Modifier.padding(top = 10.dp).widthIn(max = 540.dp), Type.Body, size = 14, lines = 3)
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val label = if (!resume) "立即播放" else if (show.episodes.size == 1) "继续观看"
-                        else "继续观看 · " + episodeLabel(last)
+                Row(Modifier.padding(top = 12.dp).onFocusChanged { if (it.hasFocus) focused = null }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val number = show.episodes.indexOfFirst { it.fid == last.fid } + 1
+                    val suffix = if (show.episodes.size > 1) " · 第 $number 集" else ""
+                    val label = when {
+                        show.isUnwatched -> "立即播放"
+                        show.hasInProgress -> "继续观看$suffix"
+                        show.smartResume.nextEpisode -> "播放下一集$suffix"
+                        else -> "从头播放"
+                    }
                     Pill(label, Modifier.widthIn(max = 440.dp).height(38.dp), Symbol.Play,
-                        compact = true, initial = true) { play(last, false) }
+                        compact = true, initial = true) { play(last, show.smartResume.fromStart) }
                     if (opera) Control(
                         click = { app.scope.launch { app.repo.db.togglePinned(show.id) } },
                         modifier = Modifier.height(38.dp),
@@ -61,7 +72,7 @@ import com.braviafamily.tv.ui.theme.*
                         Label(if (pinned) "★ 已置顶" else "☆ 置顶常看", Modifier.padding(horizontal = 18.dp),
                             size = 14, weight = FontWeight.SemiBold, color = if (pinned && !focused) CinemaGold else ink)
                     }
-                    if (watch != null) Pill("从头播放", Modifier.height(38.dp), compact = true) { play(last, true) }
+                    if (watch != null && show.hasInProgress) Pill("从头播放", Modifier.height(38.dp), compact = true) { play(last, true) }
                 }
             }
         }
@@ -75,7 +86,9 @@ import com.braviafamily.tv.ui.theme.*
                 contentPadding = PaddingValues(horizontal = 48.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 itemsIndexed(show.episodes, key = { _, file -> file.fid }) { i, file ->
-                    Episode(file, i + 1, data.watches[file.fid], Modifier.rowEdges(i, show.episodes.size, if (opera) 3 else 4)) { play(file, false) }
+                    val history = data.watches[file.fid]
+                    Episode(file, i + 1, history, Modifier.rowEdges(i, show.episodes.size, if (opera) 3 else 4),
+                        focus = { focused = file }) { play(file, !file.isInProgress(history)) }
                 }
             }
         }
@@ -87,22 +100,30 @@ import com.braviafamily.tv.ui.theme.*
         .padding(horizontal = 8.dp, vertical = 3.dp), type = Type.Badge, size = 11, color = TextPrimary.copy(.88f))
 }
 
-@Composable private fun Episode(file: Entry, number: Int, watch: Watch?, modifier: Modifier, play: () -> Unit) {
-    val duration = watch?.duration ?: file.duration
+@Composable private fun Episode(file: Entry, number: Int, watch: Watch?, modifier: Modifier, focus: () -> Unit, play: () -> Unit) {
+    val duration = watch?.duration?.takeIf { it > 0 } ?: file.duration
     val label = episodeLabel(file)
-    val meta = listOfNotNull(if (duration > 0) clock(duration) else null,
-        watch?.let { if (it.ended) "已看完" else "已看 ${it.percent()}%" }).joinToString("   ·   ")
-    TitledCard(label, play, modifier.fillMaxWidth(), meta, radius = 12.dp) {
+    val unseen = !file.isMeaningfullyWatched(watch)
+    val count = watch?.playCount ?: 0
+    val meta = when {
+        unseen -> listOf("尚未观看", durationLabel(duration)).filter { it.isNotEmpty() }.joinToString(" · ")
+        watch?.ended == true -> "已看完 ✓" + if (count > 0) " · 看过 $count 遍" else ""
+        else -> "已看 ${watch?.progressLabel().orEmpty()}"
+    }
+    TitledCard(label, play, modifier.fillMaxWidth(), meta, radius = 12.dp, focus = focus) {
         Box(Modifier.matchParentSize().artworkFill(file.name))
         RemotePhoto(file.thumbnail)
         Label("E" + number.toString().padStart(2, '0'), Modifier.padding(start = 9.dp, top = 8.dp)
             .background(Color.Black.copy(.45f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
             type = Type.Badge, fontSp = 10.5f, weight = FontWeight.Bold)
+        val corner = Modifier.align(Alignment.TopEnd).padding(7.dp)
+        if (unseen) StatusBadge("未看", BadgeTone.Fresh, corner)
+        else if (count >= 2) StatusBadge("看过 $count 遍", BadgeTone.Frequent, corner)
         if (watch?.ended == true) {
             Box(Modifier.align(Alignment.BottomEnd).padding(9.dp)
                 .background(Color.Black.copy(.45f), RoundedCornerShape(8.dp)).padding(4.dp)) {
                 Glyph(Symbol.Check, 14.dp, description = "已看完")
             }
-        } else WatchProgress(watch)
+        } else if (file.isInProgress(watch)) WatchProgress(watch)
     }
 }

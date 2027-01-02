@@ -49,10 +49,12 @@ class CatalogTest {
     }
     @Test fun operaCuration() {
         val rows = listOf("a","b","c","d").map { Entry(OPERA,it,"0","$it.mp4") }
-        val data = Catalog(rows, mapOf("a" to Watch("a",300,1000)),
+        val data = Catalog(rows, mapOf("a" to Watch("a",12_000,20_000)),
             mapOf("c" to Curation("c","常看",true), "b" to Curation("b",hidden=true)))
         val shows = data.shows(OPERA,setOf("0"))
-        assertEquals(listOf("常看","a","d"),shows.map { it.title })
+        assertEquals(listOf("d","常看","a"),shows.map { it.title })
+        assertEquals("常看", shows.single { it.pinned }.title)
+        assertEquals("c", shows.sortedWith(hotComparator()).first().id)
         assertEquals(4,data.shows(OPERA,setOf("0"),true).size)
     }
     @Test fun operaFolderOrder() {

@@ -54,12 +54,61 @@ object MediaFilenameParser {
     }
 }
 
+const val NEW_WINDOW_MS = 14L * 24 * 60 * 60 * 1000
+
+fun meaningfulWatchThresholdMs(durationMs: Long) = if (durationMs in 1..29_999L) 3_000L else 10_000L
+
+fun Entry.isInProgress(watch: Watch?) = watch != null && !watch.ended &&
+    watch.position >= meaningfulWatchThresholdMs(watch.duration.takeIf { it > 0 } ?: duration)
+
+fun Entry.isMeaningfullyWatched(watch: Watch?) =
+    watch != null && (watch.ended || watch.playCount > 0 || isInProgress(watch))
+
+val Entry.freshAddedAt get() = maxOf(firstSeenAt, createdAt.takeIf { it > 0 } ?: updatedAt)
+
+internal fun Parsed.orderNumber(name: String) = number ?: when {
+    "上集" in name -> 1
+    "中集" in name -> 2
+    "下集" in name -> 3
+    else -> 0
+}
+
+data class ResumeTarget(val file: Entry, val fromStart: Boolean, val nextEpisode: Boolean = false)
+
 data class Show(val id: String, val title: String, val episodes: List<Entry>, val pinned: Boolean,
-                val recent: Watch?, val tags: List<String>, private val unfinished: Watch? = null) {
-    val resumeWatch get() = unfinished ?: recent
+                val recent: Watch?, val tags: List<String>, private val history: Map<String, Watch> = emptyMap()) {
+    val kind get() = episodes.first().kind
+    fun watch(file: Entry) = history[file.fid] ?: recent?.takeIf { it.fid == file.fid }
+    private val unseen = episodes.filterNot { it.isMeaningfullyWatched(watch(it)) }
+    val unwatchedEpisodeCount get() = unseen.size
+    val isUnwatched get() = unwatchedEpisodeCount == episodes.size
+    val freshAddedAt = episodes.maxOf { it.freshAddedAt }
+    fun isNewUnwatched(nowMillis: Long) =
+        isUnwatched && freshAddedAt > 0 && freshAddedAt >= nowMillis - NEW_WINDOW_MS
+    fun hasNewUnwatchedEpisode(nowMillis: Long) = !isUnwatched &&
+        unseen.any { it.freshAddedAt > 0 && it.freshAddedAt >= nowMillis - NEW_WINDOW_MS }
+
+    val maxEpisodePlays = episodes.maxOf { watch(it)?.playCount ?: 0 }
+    val totalPlays = episodes.sumOf { watch(it)?.playCount ?: 0 }
+    val totalReplays = episodes.sumOf { ((watch(it)?.playCount ?: 0) - 1).coerceAtLeast(0) }
+    val isFrequent get() = pinned || maxEpisodePlays >= 2
     val lastWatchedAt get() = recent?.updated ?: 0L
-    val addedAt = episodes.maxOfOrNull { it.createdAt.takeIf { time -> time > 0 } ?: it.updatedAt } ?: 0L
-    val resume get() = episodes.firstOrNull { it.fid == resumeWatch?.fid } ?: episodes.first()
+    val resumeWatch = episodes.mapNotNull { file -> watch(file)?.takeIf { file.isInProgress(it) } }
+        .maxByOrNull { it.updated }
+    val hasInProgress get() = resumeWatch != null
+    val smartResume: ResumeTarget = run {
+        val partial = resumeWatch
+        if (partial != null) return@run ResumeTarget(episodes.first { it.fid == partial.fid }, false)
+        if (recent?.ended == true) {
+            val index = episodes.indexOfFirst { it.fid == recent.fid }
+            if (index >= 0) for (i in index + 1 until episodes.size) {
+                val file = episodes[i]
+                if (!file.isMeaningfullyWatched(watch(file))) return@run ResumeTarget(file, true, true)
+            }
+        }
+        ResumeTarget(episodes.first(), true)
+    }
+    val resume get() = smartResume.file
     val thumbnail get() = episodes.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty()
 }
 
@@ -72,14 +121,38 @@ fun Show.matchedEpisode(query: String): Entry? {
 
 fun Show.matches(query: String) = title.searchKey().contains(query.searchKey()) || matchedEpisode(query) != null
 
-private fun showOrder(sort: OperaSort, opera: Boolean): Comparator<Show> {
+private fun titleComparator(): Comparator<Show> {
     val chinese = Collator.getInstance(Locale.CHINA)
-    val byTitle = Comparator<Show> { a, b -> chinese.compare(a.title, b.title) }.thenBy { it.id }
-    val byDate = compareByDescending<Show> { it.addedAt }.then(byTitle)
+    return Comparator<Show> { a, b -> chinese.compare(a.title, b.title) }.thenBy { it.id }
+}
+
+fun hotComparator() = compareByDescending<Show> { it.pinned }
+    .thenByDescending { it.totalReplays }.thenByDescending { it.maxEpisodePlays }
+    .thenByDescending { it.totalPlays }.thenByDescending { it.lastWatchedAt }.then(titleComparator())
+
+private fun Show.priority(nowMillis: Long) = when {
+    isNewUnwatched(nowMillis) -> 0
+    isUnwatched -> 1
+    hasInProgress -> 2
+    isFrequent -> 3
+    else -> 4
+}
+
+fun showOrder(sort: OperaSort, nowMillis: Long = System.currentTimeMillis()): Comparator<Show> {
+    val byTitle = titleComparator()
+    val byDate = compareByDescending<Show> { it.freshAddedAt }.then(byTitle)
+    val byRecent = compareByDescending<Show> { it.lastWatchedAt }.then(byTitle)
+    val hot = hotComparator()
     return when (sort) {
-        OperaSort.SMART -> compareByDescending<Show> { it.pinned }.thenByDescending { it.lastWatchedAt }
-            .then(if (opera) byDate else byTitle)
+        OperaSort.SMART -> compareBy<Show> { it.priority(nowMillis) }.thenComparator { a, b ->
+            when (a.priority(nowMillis)) {
+                0, 1 -> byDate
+                3 -> hot
+                else -> byRecent
+            }.compare(a, b)
+        }
         OperaSort.RECENT_ADDED -> byDate
+        OperaSort.MOST_PLAYED -> hot
         OperaSort.TITLE -> byTitle
     }
 }
@@ -89,7 +162,7 @@ data class Catalog(
     val edits: Map<String, Curation> = emptyMap(), val movies: Map<String, Movie> = emptyMap()
 ) {
     fun shows(kind: String, roots: Set<String>, includeHidden: Boolean = false,
-              sort: OperaSort = OperaSort.SMART): List<Show> {
+              sort: OperaSort = OperaSort.SMART, nowMillis: Long = System.currentTimeMillis()): List<Show> {
         val folders = items.filter { it.kind == kind && it.folder }.associateBy { it.fid }
         val videos = items.filter { it.kind == kind && it.video }.filter { file ->
             var id = file.parent
@@ -111,20 +184,14 @@ data class Catalog(
         return grouped.mapNotNull { (id, files) ->
             val edit = if (kind == OPERA) edits[id] else null
             if (!includeHidden && edit?.hidden == true) return@mapNotNull null
-            val sorted = files.sortedWith(compareBy({ parsed(it).season }, { parsed(it).number ?: when {
-                "上集" in it.name -> 1
-                "中集" in it.name -> 2
-                "下集" in it.name -> 3
-                else -> 0
-            } }, { it.name }, { it.fid }))
+            val sorted = files.sortedWith(compareBy({ parsed(it).season }, { parsed(it).orderNumber(it.name) }, { it.name }, { it.fid }))
             val first = sorted.first()
             val title = if (kind == OPERA) OperaTitleCleaner.title(folders[id]?.name ?: first.name, edit?.title)
                 else parsed(first).title
             val history = sorted.mapNotNull { watches[it.fid] }
             val latest = history.maxByOrNull { it.updated }
-            val resume = history.filterNot { it.ended }.maxByOrNull { it.updated }
             Show(id, title, sorted, edit?.pinned == true, latest,
-                files.flatMap { parsed(it).tags }.distinct(), resume)
-        }.sortedWith(showOrder(sort, kind == OPERA))
+                files.flatMap { parsed(it).tags }.distinct(), history.associateBy { it.fid })
+        }.sortedWith(showOrder(sort, nowMillis))
     }
 }

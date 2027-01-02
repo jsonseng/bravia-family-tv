@@ -15,15 +15,18 @@ The dock uses raised white icons on blue, red and purple gradients. Folders with
 
 When a library is empty, its page shows the last sync status and a refresh button. Press Down from the dock to browse your synced library. The color shortcuts are configurable. Some remotes reserve these keys for the system.
 
-## Find and resume an opera
+## Find and resume a title
 
-- With at least two titles, focus the sort control under **全部潮剧** and press OK to cycle through smart order, newest additions and Chinese title order. The TV remembers your choice. Smart order puts pinned titles first, then recent watches (including finished titles), then new additions.
-- **最近看过** shows your last watch date and progress. **搜索** matches titles, episode names and original filenames. Press Down to select a result. For a multi-part title, resume picks the most recently watched unfinished episode when available.
-- Press OK on a single video to play it, or hold OK to open its details. Select **置顶常看** to pin or unpin the title from the TV.
+- Both libraries have six tabs. Start with **精选** for opera or **推荐** for cinema. **新入未看** lists all unwatched titles, newest first. A green badge marks additions from the last 14 days. **常看热门** includes pinned operas and titles with at least two plays of the same episode.
+- Use **最近看过** for opera history or **继续观看** to resume a movie or series. **目录** opens folders and **搜索** matches titles, episodes and filenames. The detail page resumes your latest unfinished episode or suggests the next unwatched one after a completed episode.
+- Press OK on the sort control beside **全部潮剧** or **全部片库** to cycle through unwatched first, newest, most played and Chinese title order. Each library remembers its own choice.
+- On an opera card, hold OK to pin or unpin the title. Press Menu for details. Press OK to play a single video or open a collection.
 
 After login and folder binding, opera and cinema refresh independently. The TV checks for updates when you enter a library, open the directory tab, move up a folder or return to the app. A short cooldown limits repeat checks. Use the refresh button at any time to update the current library. Settings and the mobile console can refresh both.
 
-## Playback in v1.4.1
+## Playback in v1.5.0
+
+An opera queue follows the order you selected. After an episode or title ends, you have five seconds to play the next item immediately or cancel. Press Back once to stay on the finished item and again to leave the player. In cinema, a series stays within its episodes and a standalone movie stops at the end. Playing from a folder queues the visible videos in that folder.
 
 Keep focus on a title for 350 ms to prepare it silently. The TV can use data before you press Play. Moving away cancels preparation. A click takes over the same player, including any request still in progress. A short start skips the loading indicator. Playback speed and quality controls work as before.
 
@@ -60,7 +63,7 @@ The Gradle 8.7 wrapper builds `app/build/outputs/apk/release/app-release.apk` wi
 
 Personal release builds use the local debug signing key by default. Keep your key for future upgrades. For independent distribution, configure your own signing key **before the first install** with `-PcustomSigning=true` and local `signing.properties` containing `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Keep both files private. A different certificate cannot update an installed app in place.
 
-For an in-place upgrade from v1.1.0, use the same signing key and install the new APK over the existing app. Room adds two cloud timestamps to the index and keeps watch history, pinned titles, renames and hidden titles. The next sync fills in available timestamps. Keep the app installed and retain its data.
+Use the same signing key and install the new APK over the existing app. Room v3 preserves watch history, pins, renames and hidden titles. It infers an initial play and completion count from existing progress. The phone console can still restore older version 1 backups.
 
 ## Set up a TV you own
 

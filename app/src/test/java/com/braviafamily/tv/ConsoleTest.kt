@@ -236,4 +236,33 @@ class ConsoleTest {
         assertEquals(400,send("edit","not JSON").code)
         assertEquals(404,send("unknown").code)
     }
+
+    @Test fun oldBackupInfersMissingCountsAndUnknownSortsFallBack() {
+        val legacy = """{"version":1,"settings":{"operaSort":"FUTURE","cinemaSort":null},"overrides":[],
+            "history":[{"fid":"a","position":0,"duration":33,"ended":false},
+            {"fid":"b","position":4,"duration":33,"ended":false},{"fid":"c","position":0,"duration":33,"ended":true}]}"""
+        assertEquals(200, send("restore", legacy).code)
+        val restored = fake.restored!!
+        assertEquals(Settings(), restored.settings)
+        assertEquals(listOf(0, 1, 1), restored.history.map { it.playCount })
+        assertEquals(listOf(0, 0, 1), restored.history.map { it.completedCount })
+        assertEquals(200, send("settings", """{"settings":{"cinemaSort":"FUTURE"}}""").code)
+        assertEquals(OperaSort.SMART, fake.config.cinemaSort)
+    }
+
+    @Test fun backupCountsAndBothSortsSurviveRoundTripIncludingExplicitZero() {
+        val config = Settings(operaSort = OperaSort.MOST_PLAYED, cinemaSort = OperaSort.TITLE)
+        val original = Backup(1, config, listOf(Watch("a", 300, 900, 1, false, 0, 0),
+            Watch("b", 900, 900, 2, true, 4, 3)), listOf(Curation("a", pinned = true)))
+        assertEquals(200, send("restore", gson.toJson(original)).code)
+        assertEquals(original, fake.restored)
+        val exported = JsonParser.parseString(send("backup").json).asJsonObject["history"].asJsonArray[0].asJsonObject
+        assertEquals(0, exported["playCount"].asInt)
+        assertEquals(0, exported["completedCount"].asInt)
+        for (value in listOf("-1", "0.5", "2147483648", "null", "\"5\"")) {
+            val malformed = gson.toJson(original).replace("\"playCount\":4", "\"playCount\":$value")
+            assertEquals(400, send("restore", malformed).code)
+        }
+        assertEquals(original, fake.restored)
+    }
 }

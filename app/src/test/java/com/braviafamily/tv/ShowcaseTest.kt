@@ -23,7 +23,7 @@ class ShowcaseTest {
 
     @Test fun keepOnlyThreePlayableChoicesInResumeAndPinOrder() {
         val list = listOf(show("1", Watch("1", 30, 30, 400, true)), show("2"), show("3"),
-            show("4", Watch("4", 2, 30, 100)), show("5", pinned = true), show("6", Watch("6", 5, 30, 300)))
+            show("4", Watch("4", 12_000, 30_000, 100)), show("5", pinned = true), show("6", Watch("6", 15_000, 30_000, 300)))
         assertEquals(listOf("6","4","5"), showcase(list, Catalog()).map { it.show.id })
         assertEquals(listOf("6","4"), list.upNext().map { it.id })
     }
@@ -42,7 +42,7 @@ class ShowcaseTest {
     }
 
     @Test fun movieArtIsCinemaOnlyWithSeparateVideoFallback() {
-        val opera = show("1").copy(episodes = listOf(entry("1"), entry("2")), recent = Watch("2", 5, 20))
+        val opera = show("1").copy(episodes = listOf(entry("1"), entry("2")), recent = Watch("2", 5_000, 20_000))
         val movie = Movie(opera.title, "poster", "scene", "", "", "9.1")
         val data = Catalog(movies = mapOf(opera.title to movie))
         assertEquals(listOf("thumb2","thumb1"), opera.spotlight(data).cover.lines())

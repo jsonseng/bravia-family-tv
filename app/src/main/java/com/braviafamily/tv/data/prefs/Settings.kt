@@ -7,6 +7,11 @@ import android.util.Base64
 import com.braviafamily.tv.data.db.OPERA
 import com.braviafamily.tv.data.db.CINEMA
 import com.google.gson.Gson
+import com.google.gson.TypeAdapter
+import com.google.gson.annotations.JsonAdapter
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import com.google.gson.stream.JsonWriter
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.security.KeyStore
@@ -16,12 +21,23 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 data class Root(val fid: String, val name: String)
-enum class OperaSort(val label: String, val hint: String) {
-    SMART("智能排序", "常看与已看优先 · 新收录靠前"),
-    RECENT_ADDED("最新收录", "按云盘收录时间从新到旧"),
-    TITLE("按片名", "按中文片名拼音顺序");
+@JsonAdapter(SortAdapter::class, nullSafe = false)
+enum class OperaSort(val label: String) {
+    SMART("未看优先"), RECENT_ADDED("最新收录"), MOST_PLAYED("常看热度"), TITLE("按片名");
 
     fun next() = entries[(ordinal + 1) % entries.size]
+}
+
+class SortAdapter : TypeAdapter<OperaSort>() {
+    override fun write(out: JsonWriter, value: OperaSort?) { out.value((value ?: OperaSort.SMART).name) }
+    override fun read(input: JsonReader): OperaSort {
+        if (input.peek() != JsonToken.STRING) {
+            input.skipValue()
+            return OperaSort.SMART
+        }
+        val name = input.nextString()
+        return OperaSort.entries.firstOrNull { it.name == name } ?: OperaSort.SMART
+    }
 }
 
 data class Settings(
@@ -35,7 +51,8 @@ data class Settings(
     val lastFocus: Boolean = false,
     val tmdb: String = "https://api.themoviedb.org/3/",
     val images: String = "https://image.tmdb.org/t/p/w780/",
-    val operaSort: OperaSort = OperaSort.SMART
+    val operaSort: OperaSort = OperaSort.SMART,
+    val cinemaSort: OperaSort = OperaSort.SMART
 ) {
     fun roots(kind: String) = if (kind == OPERA) opera else cinema
     fun checked(): Settings {
@@ -68,9 +85,10 @@ class SettingsStore(context: Context) {
         get() = file.getInt("card", 0).coerceIn(0, 2)
         set(value) { file.edit().putInt("card", value).apply() }
 
-    @Synchronized fun cycleOperaSort() {
+    @Synchronized fun cycleSort(kind: String) {
         val config = current.value
-        update(config.copy(operaSort = config.operaSort.next()))
+        update(if (kind == OPERA) config.copy(operaSort = config.operaSort.next())
+            else config.copy(cinemaSort = config.cinemaSort.next()))
     }
 
     @Synchronized fun update(new: Settings) {

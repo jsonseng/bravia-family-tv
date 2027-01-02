@@ -12,7 +12,11 @@ import com.braviafamily.tv.data.prefs.OperaSort
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.braviafamily.tv.player.QueueSource
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.*
@@ -35,25 +39,6 @@ import com.braviafamily.tv.data.prefs.Root
 import com.braviafamily.tv.data.repository.*
 import com.braviafamily.tv.ui.theme.*
 
-@Composable fun OperaHubScreen(app: BraviaFamilyApp, snapshot: LibrarySnapshot,
-                               open: (Show) -> Unit, play: (Show, Entry) -> Unit, home: () -> Unit) =
-    Hub(app, snapshot, OPERA, snapshot.opera, open, play, home)
-
-@Composable fun CinemaHubScreen(app: BraviaFamilyApp, snapshot: LibrarySnapshot,
-                                open: (Show) -> Unit, play: (Show, Entry) -> Unit, home: () -> Unit) =
-    Hub(app, snapshot, CINEMA, snapshot.cinema, open, play, home)
-
-@Composable internal fun WarmFocus(app: BraviaFamilyApp, entry: Entry?) {
-    if (entry == null) return
-    androidx.lifecycle.compose.LifecycleResumeEffect(entry.fid, entry.updatedAt) {
-        app.fast.focus(entry)
-        onPauseOrDispose { app.fast.blur(entry) }
-    }
-}
-
-private val operaTabs = listOf("全部潮剧","最近看过","置顶常看","目录浏览","搜索")
-private val cinemaTabs = listOf("推荐影院","继续观看","全部目录","搜索")
-
 // A focus request is consumed once. A rebind of the same card must not pull focus off the toolbar.
 private class CardFocus(initial: String, request: Boolean) {
     var id by mutableStateOf(initial)
@@ -69,19 +54,18 @@ private class CardFocus(initial: String, request: Boolean) {
 
 @Composable private fun rememberCardFocus(
     ids: List<String>, returnId: String, grid: LazyGridState, header: Boolean,
-    focusFirst: Boolean = true, rail: Boolean = false
+    focusFirst: Boolean = true
 ): CardFocus {
     val focus = remember {
         val initial = returnId.ifEmpty { if (focusFirst) ids.firstOrNull().orEmpty() else "" }
         CardFocus(initial, !header)
     }
     val onToolbar by rememberUpdatedState(header)
-    LaunchedEffect(ids, rail) {
+    LaunchedEffect(ids) {
         if (header || ids.isEmpty()) return@LaunchedEffect
         val target = ids.indexOf(focus.id)
         if (target < 0 && !focusFirst && focus.id.isEmpty()) return@LaunchedEffect
         val next = if (target < 0) focus.index.coerceIn(ids.indices) else target
-        val absolute = next + if (rail) 1 else 0
         val changed = focus.id != ids[next]
         focus.id = ids[next]
         focus.index = next
@@ -89,78 +73,112 @@ private class CardFocus(initial: String, request: Boolean) {
         // deleted item or a move outside the viewport (e.g. a newly watched title moved up).
         withFrameNanos { }
         if (focus.id != ids[next] || onToolbar) return@LaunchedEffect
-        val offscreen = grid.layoutInfo.visibleItemsInfo.none { it.index == absolute }
-        if (offscreen) grid.scrollToItem(absolute)
+        val offscreen = grid.layoutInfo.visibleItemsInfo.none { it.index == next }
+        if (offscreen) grid.scrollToItem(next)
         if (offscreen || changed) focus.pending = true
     }
     return focus
 }
 
-@Composable private fun SortRow(order: OperaSort, active: FocusRequester, sort: FocusRequester, onFocus: () -> Unit, change: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Control(change, Modifier.height(32.dp).focusRequester(sort).focusProperties { up = active },
-            rest = Color.White.copy(.11f), focus = { if (it) onFocus() }) { ink, _ ->
-            Label("⇅  " + order.label, Modifier.padding(horizontal = 14.dp), size = 13, color = ink,
-                weight = FontWeight.SemiBold)
-        }
-        Label(order.hint, type = Type.Meta, size = 12, color = Color.White.copy(.50f))
-        Spacer(Modifier.weight(1f))
-        Label("长按确认查看详情", type = Type.Meta, size = 12, color = TextTertiary)
+@Composable fun OperaHubScreen(app: BraviaFamilyApp, snapshot: LibrarySnapshot,
+                               open: (Show, QueueSource) -> Unit, play: (Entry, Boolean, QueueSource) -> Unit, home: () -> Unit) =
+    Hub(app, snapshot, OPERA, snapshot.opera, open, play, home)
+
+@Composable fun CinemaHubScreen(app: BraviaFamilyApp, snapshot: LibrarySnapshot,
+                                open: (Show, QueueSource) -> Unit, play: (Entry, Boolean, QueueSource) -> Unit, home: () -> Unit) =
+    Hub(app, snapshot, CINEMA, snapshot.cinema, open, play, home)
+
+@Composable internal fun WarmFocus(app: BraviaFamilyApp, entry: Entry?) {
+    if (entry == null) return
+    androidx.lifecycle.compose.LifecycleResumeEffect(entry.fid, entry.updatedAt) {
+        app.fast.focus(entry)
+        onPauseOrDispose { app.fast.blur(entry) }
     }
 }
 
+private val operaTabs = listOf("精选", "新入未看", "常看热门", "最近看过", "目录", "搜索")
+private val cinemaTabs = listOf("推荐", "新入未看", "常看热门", "继续观看", "目录", "搜索")
+private const val SHELF_LIMIT = 12
+
+private data class Shelf(val tab: Int, val title: String, val shows: List<Show>, val color: Color, val hint: String) {
+    val resume get() = tab == 3
+    val seeAll get() = !resume && shows.size > SHELF_LIMIT
+    val cards = if (resume) shows else shows.take(SHELF_LIMIT)
+}
+
+private typealias Choose = (Show, List<Show>, String, Boolean, Boolean) -> Unit
+
 @Composable private fun Hub(app: BraviaFamilyApp, snapshot: LibrarySnapshot, kind: String, shows: List<Show>,
-                            open: (Show) -> Unit, play: (Show, Entry) -> Unit, home: () -> Unit) {
+                            open: (Show, QueueSource) -> Unit, play: (Entry, Boolean, QueueSource) -> Unit, home: () -> Unit) {
     var target by remember { mutableStateOf<Entry?>(null) }
     WarmFocus(app, target)
     val data = snapshot.catalog
     val opera = kind == OPERA
+    val tabs = if (opera) operaTabs else cinemaTabs
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var folder by rememberSaveable { mutableStateOf("") }
     var ancestry by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var search by rememberSaveable { mutableStateOf("") }
     var returnId by rememberSaveable { mutableStateOf("") }
     var header by remember { mutableStateOf(false) }
-    val raw = tab == if (opera) 3 else 2
-    val searching = tab == if (opera) 4 else 3
-    val recent = remember(shows) { shows.filter { it.recent != null }.sortedByDescending { it.lastWatchedAt } }
-    val unfinished = remember(shows) { shows.upNext() }
-    val wall = remember(shows, recent, unfinished, opera, tab, search) {
-        when {
-            opera && tab == 1 -> recent
-            opera && tab == 2 -> shows.filter { it.pinned }
-            !opera && tab == 1 -> unfinished
-            searching -> shows.filter { if (opera) it.matches(search) else it.title.contains(search.trim(), true) }
-            else -> shows
-        }
-    }
-    LaunchedEffect(header, tab, raw) { if (header || raw) target = null }
+    val raw = tab == 4
+    val searching = tab == 5
     val sync by app.repo.channel(kind).collectAsState()
     val config = snapshot.settings
     val roots = config.roots(kind)
     val activeTab = remember { FocusRequester() }
-    LaunchedEffect(kind) { app.repo.syncChannel(kind) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { app.repo.syncChannel(kind, cooldownMs = 60_000) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(kind) {
+        app.repo.syncChannel(kind)
+        while (true) { kotlinx.coroutines.delay(60_000); now = System.currentTimeMillis() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        now = System.currentTimeMillis()
+        app.repo.syncChannel(kind, cooldownMs = 60_000)
+    }
+    val unseen = remember(shows) { shows.filter { it.isUnwatched }.sortedWith(showOrder(OperaSort.RECENT_ADDED)) }
+    val fresh = remember(unseen, now) { unseen.count { it.isNewUnwatched(now) } }
+    val frequent = remember(shows) { shows.filter { it.isFrequent }.sortedWith(hotComparator()) }
+    val unfinished = remember(shows) { shows.upNext() }
+    val wall = remember(shows, tab, search) {
+        when (tab) {
+            1 -> unseen
+            2 -> frequent
+            3 -> if (opera) shows.filterNot { it.isUnwatched }.sortedByDescending { it.lastWatchedAt } else unfinished
+            5 -> shows.filter { it.matches(search) }
+            else -> shows
+        }
+    }
     fun browse() { app.repo.syncChannel(kind, cooldownMs = 20_000) }
     fun refresh() { app.repo.syncChannel(kind, force = true) }
-    fun choose(show: Show, details: Boolean = false) {
-        returnId = show.id
-        if (!details && opera && show.episodes.size == 1) play(show, show.resume) else open(show)
+    fun toolbar() { header = true; target = null }
+    fun select(n: Int) {
+        if (n == 4) browse()
+        if (n != tab || folder.isNotEmpty()) {
+            target = null
+            header = false
+            returnId = ""
+            tab = n
+            folder = ""
+            ancestry = emptyList()
+        }
+    }
+    fun focused(file: Entry?) { target = file; header = false }
+    fun choose(show: Show, row: List<Show>, label: String, resume: Boolean, details: Boolean) {
+        returnId = "$label:${show.id}"
+        val source = QueueSource.row(label, row)
+        val match = if (opera && searching) show.matchedEpisode(search) else null
+        when {
+            details -> open(show, source)
+            match != null -> play(match, !match.isInProgress(show.watch(match)), source)
+            resume || opera && show.episodes.size == 1 -> play(show.resume, show.smartResume.fromStart, source)
+            else -> open(show, source)
+        }
     }
     Box(Modifier.fillMaxSize()) {
         Atmosphere(opera && !raw)
         Column(Modifier.fillMaxSize()) {
-            HubBar(opera, shows.size, tab, activeTab, sync, ::refresh, { header = true }) { n ->
-                if (n == if (opera) 3 else 2) browse()
-                if (n != tab || folder.isNotEmpty()) {
-                    header = false
-                    returnId = ""
-                    tab = n
-                    folder = ""
-                    ancestry = emptyList()
-                }
-            }
+            HubBar(opera, shows.size, tab, activeTab, sync, fresh > 0, frequent.isNotEmpty(), ::refresh, ::toolbar, ::select)
             if (raw) {
                 val index = remember(kind, data.items, shows, roots) { FolderIndex(kind, data.items, shows, roots) }
                 LaunchedEffect(index, folder) {
@@ -185,90 +203,225 @@ private class CardFocus(initial: String, request: Boolean) {
                             folder = file.fid
                         } else {
                             returnId = file.fid
-                            play(index.files.getValue(file.fid), file)
+                            play(file, false, QueueSource("目录浏览", directory = folder))
                         }
                     }
                 }
-            } else if (shows.isEmpty() && !searching) {
-                key(tab) { EmptyLibrary(opera, roots, sync.description(), sync.busy, activeTab, ::refresh, home, !header) }
             } else key(tab) {
-                val sort = remember { FocusRequester() }
-                val sortable = opera && tab == 0 && shows.size >= 2
-                if (sortable) {
-                    SortRow(config.operaSort, activeTab, sort, { header = true }) {
-                        app.settings.cycleOperaSort()
+                when {
+                    shows.isEmpty() ->
+                        EmptyLibrary(opera, roots, sync.description(), sync.busy, activeTab, ::refresh, !header,
+                            if (tab == 0) "返回主页" else "返回${tabs.first()}") {
+                            if (tab == 0) home() else select(0)
+                        }
+                    tab == 0 -> {
+                        val shelves = remember(unseen, frequent, unfinished) {
+                            listOf(Shelf(1, "新入未看", unseen, OperaGreen, "最新加入，优先看没看过的"),
+                                Shelf(2, "常看热门", frequent, CinemaGold, "重复播放 2 次以上与置顶精选"),
+                                Shelf(3, "继续观看", unfinished, TextSecondary, "接着上次进度看")).filter { it.shows.isNotEmpty() }
+                        }
+                        Discovery(app, data, opera, shelves, shows, if (opera) config.operaSort else config.cinemaSort,
+                            now, activeTab, header, returnId, ::focused, ::toolbar, ::select, ::choose)
                     }
-                }
-                val firstResult = remember { FocusRequester() }
-                if (searching) SearchBar(search, activeTab, opera, returnId.isEmpty(),
-                    firstResult.takeIf { wall.isNotEmpty() }, { header = true }) {
-                    search = it
-                    returnId = ""
-                }
-                val grid = rememberLazyGridState()
-                // Only an explicit change of order should reset the scroll anchor.
-                var previousOrder by remember { mutableStateOf(config.operaSort) }
-                LaunchedEffect(config.operaSort) {
-                    if (sortable && previousOrder != config.operaSort) grid.scrollToItem(0)
-                    previousOrder = config.operaSort
-                }
-                val hasRail = !opera && tab == 0 && unfinished.isNotEmpty()
-                val ids = remember(wall) { wall.map { it.id } }
-                val focus = rememberCardFocus(ids, returnId, grid, header, !searching && !hasRail, hasRail)
-                LaunchedEffect(search) { if (searching && returnId.isEmpty()) grid.scrollToItem(0) }
-                if (wall.isEmpty()) {
-                    if (!searching && !header) LaunchedEffect(Unit) { activeTab.requestFocus() }
-                    Box(Modifier.fillMaxSize().padding(bottom = 90.dp), contentAlignment = Alignment.Center) {
-                        Label(when {
-                            searching && search.isNotBlank() -> "没有找到匹配的影片"
-                            searching -> "片库暂无影片"
-                            opera && tab == 2 -> "还没有置顶的潮剧"
-                            else -> "还没有观看记录"
-                        }, type = Type.Section, color = TextSecondary)
-                    }
-                } else LazyVerticalGrid(GridCells.Fixed(if (opera) 3 else 4), state = grid,
-                    contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 10.dp, bottom = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (opera) 24.dp else 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                    if (hasRail) item(key = "resume", span = { GridItemSpan(maxLineSpan) }) {
-                        Column {
-                            Label("继续观看", type = Type.Section)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(22.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) {
-                                itemsIndexed(unfinished, key = { _, item -> item.id }) { i, show ->
-                                    LibraryPoster(show.spotlight(data), Modifier.width(260.dp).rowEdges(i, unfinished.size),
-                                        initial = i == 0 && !header && focus.pending && focus.id.isEmpty(),
-                                        resume = true, focus = { target = show.resume; header = false; focus.claim("", 0) }) {
-                                        returnId = ""
-                                        play(show, show.resume)
+                    tab in 1..2 && wall.isEmpty() -> EmptyShelf(tab, tabs.first(), activeTab, !header, ::select)
+                    else -> {
+                        val firstResult = remember { FocusRequester() }
+                        if (searching) SearchBar(search, activeTab, opera, returnId.isEmpty(),
+                            firstResult.takeIf { wall.isNotEmpty() }, ::toolbar) { search = it; returnId = "" }
+                        if (tab in 1..2) {
+                            val summary = if (tab == 1) "共 ${unseen.size} 部尚未观看 · 按加入时间从新到旧排列" +
+                                if (fresh > 0) " · 其中 $fresh 部为近两周新加入" else ""
+                            else "共 ${frequent.size} 部常看热门 · 按置顶与重播次数排序"
+                            Label(summary, Modifier.padding(start = 48.dp, bottom = 10.dp), Type.Meta)
+                        }
+                        val grid = rememberLazyGridState()
+                        val ids = remember(wall) { wall.map { it.id } }
+                        val focus = rememberCardFocus(ids, returnId.removePrefix(tabs[tab] + ":"), grid, header, !searching)
+                        val query = if (searching) search else ""
+                        LaunchedEffect(query) { if (searching && returnId.isEmpty()) grid.scrollToItem(0) }
+                        if (wall.isEmpty()) {
+                            if (!searching && !header) LaunchedEffect(Unit) { activeTab.requestFocus() }
+                            Box(Modifier.fillMaxSize().padding(bottom = 90.dp), contentAlignment = Alignment.Center) {
+                                Label(if (!searching) "还没有观看记录" else if (query.isBlank()) "片库暂无影片" else "没有找到匹配的影片",
+                                    type = Type.Section, color = TextSecondary)
+                            }
+                        } else {
+                            val columns = if (opera) 3 else 4
+                            LazyVerticalGrid(GridCells.Fixed(columns), state = grid,
+                                contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 10.dp, bottom = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (opera) 24.dp else 22.dp),
+                                verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                                itemsIndexed(wall, key = { _, show -> show.id }) { i, show ->
+                                    val card = Modifier.fillMaxWidth().rowEdges(i, wall.size, columns)
+                                        .then(if (searching && i == 0) Modifier.focusRequester(firstResult) else Modifier)
+                                        .focusProperties { if (!searching && i < columns) up = activeTab }
+                                    HubPoster(app, show, data, card, focus.pending && focus.id == show.id,
+                                        now, query, false, { focus.claim(show.id, i); focused(it) }) { details ->
+                                        choose(show, wall, tabs[tab], false, details)
                                     }
                                 }
                             }
                         }
                     }
-                    itemsIndexed(wall, key = { _, show -> "show:" + show.id }) { i, show ->
-                        val card = Modifier.fillMaxWidth().rowEdges(i, wall.size, if (opera) 3 else 4)
-                            .then(if (searching && i == 0) Modifier.focusRequester(firstResult) else Modifier)
-                            .focusProperties {
-                                if (sortable && i < 3) up = sort
-                                else if (opera && !searching && i < 3) up = activeTab
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun HubPoster(
+    app: BraviaFamilyApp, show: Show, data: Catalog, modifier: Modifier, initial: Boolean, now: Long, query: String,
+    resume: Boolean, focused: (Entry) -> Unit, imageHeight: Dp? = null, choose: (Boolean) -> Unit
+) {
+    val opera = show.kind == OPERA
+    val keys = if (!opera) Modifier else Modifier.onPreviewKeyEvent { event ->
+        val key = event.nativeKeyEvent
+        val confirm = key.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || key.keyCode == KeyEvent.KEYCODE_ENTER
+        if (!confirm && key.keyCode != KeyEvent.KEYCODE_MENU) return@onPreviewKeyEvent false
+        if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) {
+            if (confirm && key.eventTime - key.downTime >= android.view.ViewConfiguration.getLongPressTimeout()) {
+                app.scope.launch { app.repo.db.togglePinned(show.id) }
+            } else choose(!confirm)
+        }
+        true
+    }
+    LibraryPoster(show.spotlight(data), modifier.then(keys), initial, portrait = !opera && !resume,
+        query = query, resume = resume, nowMillis = now, imageHeight = imageHeight,
+        focus = { focused(if (opera) show.matchedEpisode(query) ?: show.resume else show.resume) }) { choose(false) }
+}
+
+@Composable private fun EmptyShelf(tab: Int, firstTab: String, active: FocusRequester, initial: Boolean, select: (Int) -> Unit) {
+    Box(Modifier.fillMaxSize().padding(bottom = 62.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.glass(RoundedCornerShape(24.dp)).padding(32.dp).focusProperties { up = active },
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Label(if (tab == 1) "当前片库已全部看过" else "还没有常看热门记录", type = Type.Section)
+            Label(if (tab == 1) "新加入的作品会自动出现在这里" else "重复播放同一部作品 2 次以上（或潮剧长按置顶）后会自动归类到这里",
+                type = Type.Meta)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (tab == 1) {
+                    Pill("浏览常看热门", initial = initial) { select(2) }
+                    Pill("返回$firstTab") { select(0) }
+                } else Pill("去看看新入未看", initial = initial) { select(1) }
+            }
+        }
+    }
+}
+
+@Composable private fun Discovery(
+    app: BraviaFamilyApp, data: Catalog, opera: Boolean, shelves: List<Shelf>, shows: List<Show>, order: OperaSort,
+    now: Long, active: FocusRequester, header: Boolean, returnId: String, focused: (Entry?) -> Unit,
+    toolbar: () -> Unit, select: (Int) -> Unit, choose: Choose
+) {
+    val title = if (opera) "全部潮剧" else "全部片库"
+    val columns = if (opera) 3 else 4
+    val gridRows = remember(shows) { shows.chunked(columns) }
+    val sort = remember { FocusRequester() }
+    val state = rememberLazyListState()
+    // Keep the row as well as the show. A title may appear on several shelves.
+    fun firstKey(): String = shelves.firstOrNull()?.let { "${it.title}:${it.cards.first().id}" }
+        ?: "$title:${shows.first().id}"
+    var requested by remember { mutableStateOf(returnId.ifEmpty { firstKey() }) }
+    var pending by remember { mutableStateOf(!header) }
+    var activeRow by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(shows, shelves, header) {
+        if (header || requested.isEmpty()) return@LaunchedEffect
+        val shelf = shelves.indexOfFirst { row -> row.cards.any { "${row.title}:${it.id}" == requested } }
+        val gridIndex = if (shelf >= 0) -1 else shows.indexOfFirst { "$title:${it.id}" == requested }
+        val row = when {
+            shelf >= 0 -> shelf
+            gridIndex >= 0 -> shelves.size + 1 + gridIndex / columns
+            else -> {
+                requested = firstKey()
+                pending = true
+                0
+            }
+        }
+        if (activeRow >= 0 && activeRow != row) pending = true
+        if (!pending) return@LaunchedEffect
+        withFrameNanos { }
+        if (!pending) return@LaunchedEffect
+        if (row == 0 || shelves.isEmpty() && row == 1) state.scrollToItem(0)
+        else if (state.layoutInfo.visibleItemsInfo.none { it.index == row }) state.scrollToItem(row)
+    }
+    fun claim(id: String, row: Int, file: Entry?) {
+        requested = id
+        activeRow = row
+        pending = false
+        focused(file)
+    }
+    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        itemsIndexed(shelves, key = { _, row -> row.title }) { n, row ->
+            Column {
+                Row(Modifier.padding(horizontal = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Dot(row.color, 5.dp)
+                    Label(row.title, type = Type.Section)
+                    Label("${row.shows.size} 部", Modifier.background(row.color.copy(.16f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 3.dp), Type.Badge, color = row.color)
+                    Label(row.hint, type = Type.Meta, size = 12)
+                }
+                val width = if (row.resume) 248.dp else if (opera) 260.dp else 154.dp
+                val height = if (row.resume) 140.dp else if (opera) 146.dp else 231.dp
+                val start = row.cards.indexOfFirst { "${row.title}:${it.id}" == requested }.coerceAtLeast(0)
+                val rail = rememberLazyListState(start)
+                LaunchedEffect(requested, pending, start) {
+                    if (pending && !header && requested.startsWith(row.title + ":") &&
+                        rail.layoutInfo.visibleItemsInfo.none { it.index == start }) rail.scrollToItem(start)
+                }
+                LazyRow(state = rail, contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 14.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    val count = row.cards.size + if (row.seeAll) 1 else 0
+                    itemsIndexed(row.cards, key = { _, it -> it.id }) { i, show ->
+                        val card = Modifier.width(width).rowEdges(i, count)
+                            .focusProperties { if (n == 0) up = active }
+                        HubPoster(app, show, data, card, pending && !header && requested == "${row.title}:${show.id}",
+                            now, "", row.resume, { claim("${row.title}:${show.id}", n, it) }, height) { details ->
+                            choose(show, row.cards, row.title, row.resume, details)
+                        }
+                    }
+                    if (row.seeAll) item {
+                        TvOsCard({ select(row.tab) }, Modifier.size(width, height)
+                            .rowEdges(count - 1, count).focusProperties { if (n == 0) up = active },
+                            radius = if (opera) 16.dp else 14.dp, focus = { if (it) claim("", n, null) }) {
+                            Box(Modifier.fillMaxSize().glass(RoundedCornerShape(if (opera) 16.dp else 14.dp)),
+                                contentAlignment = Alignment.Center) {
+                                Label("查看全部 ${row.shows.size} 部 ›", size = 15)
                             }
-                            .onPreviewKeyEvent { event ->
-                                val key = event.nativeKeyEvent
-                                val confirm = key.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || key.keyCode == KeyEvent.KEYCODE_ENTER
-                                if (opera && (confirm || key.keyCode == KeyEvent.KEYCODE_MENU)) {
-                                    if (key.action == KeyEvent.ACTION_UP && !key.isCanceled) {
-                                        choose(show, !confirm || key.eventTime - key.downTime >= android.view.ViewConfiguration.getLongPressTimeout())
-                                    }
-                                    true
-                                } else false
-                            }
-                        LibraryPoster(show.spotlight(data), card,
-                            initial = focus.pending && focus.id == show.id,
-                            portrait = !opera, query = if (searching) search else "",
-                            focus = { target = show.resume; header = false; focus.claim(show.id, i) }) { choose(show) }
+                        }
                     }
                 }
+            }
+        }
+        item(key = "sort") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Label(title, type = Type.Section)
+                Label("${shows.size} 部", type = Type.Meta)
+                Spacer(Modifier.weight(1f))
+                if (opera) Label("长按确认可置顶", type = Type.Meta, size = 12)
+                Control({ app.settings.cycleSort(if (opera) OPERA else CINEMA) },
+                    Modifier.height(32.dp).focusRequester(sort).focusProperties { if (shelves.isEmpty()) up = active },
+                    rest = PillBarGlassFill, focus = { if (it) { pending = false; toolbar() } }) { ink, selected ->
+                    Label("排序：${order.label}", Modifier.then(if (selected) Modifier else Modifier.glass())
+                        .padding(horizontal = 14.dp, vertical = 7.dp), size = 14, color = ink, weight = FontWeight.SemiBold)
+                }
+            }
+        }
+        itemsIndexed(gridRows) { r, entries ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (opera) 24.dp else 22.dp)) {
+                entries.forEachIndexed { i, show ->
+                    key(show.id) {
+                        val card = Modifier.weight(1f).rowEdges(i, entries.size)
+                            .focusProperties { if (r == 0) up = sort }
+                        HubPoster(app, show, data, card, pending && !header && "$title:${show.id}" == requested,
+                            now, "", false, { claim("$title:${show.id}", shelves.size + 1 + r, it) }) { details ->
+                            choose(show, shows, title, false, details)
+                        }
+                    }
+                }
+                repeat(columns - entries.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -283,7 +436,7 @@ private fun SyncState.description(): String {
 
 @Composable private fun HubBar(
     opera: Boolean, count: Int, tab: Int, active: FocusRequester,
-    sync: SyncState, refresh: () -> Unit, onFocus: () -> Unit, select: (Int) -> Unit
+    sync: SyncState, fresh: Boolean, frequent: Boolean, refresh: () -> Unit, onFocus: () -> Unit, select: (Int) -> Unit
 ) {
     val busy = sync.busy
     var showHint by remember { mutableStateOf(false) }
@@ -292,7 +445,7 @@ private fun SyncState.description(): String {
         Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Label(if (opera) "看潮剧" else "夸克影院", type = Type.Page, size = 24, weight = FontWeight.Bold)
-            if (count > 0) Label("$count 部", type = Type.Meta, size = 13, color = TextTertiary)
+            if (count > 0 && !busy) Label("$count 部", type = Type.Meta, size = 13, color = TextTertiary)
             AnimatedVisibility(busy, enter = fadeIn(), exit = fadeOut()) {
                 Label("更新中…", Modifier.background(OperaGreen.copy(.12f), CircleShape)
                     .padding(horizontal = 8.dp, vertical = 3.dp), type = Type.Meta, size = 11, color = OperaGreen)
@@ -302,7 +455,11 @@ private fun SyncState.description(): String {
             .topLight(21.dp, .8.dp, .22f).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (if (opera) operaTabs else cinemaTabs).forEachIndexed { i, label ->
                 Pill(label, Modifier.height(34.dp).onFocusChanged { if (it.isFocused) onFocus() }.then(if (i == tab) Modifier.focusRequester(active) else Modifier),
-                    selected = i == tab, segment = true, compact = true) { select(i) }
+                    selected = i == tab, segment = true, compact = true, dot = when {
+                        i == 1 && fresh -> OperaGreen
+                        i == 2 && frequent -> CinemaGold
+                        else -> null
+                    }) { select(i) }
             }
         }
         Control(refresh, Modifier.align(Alignment.CenterEnd).size(36.dp), rest = Color.White.copy(.13f), focus = { showHint = it; if (it) onFocus() }) { ink, focused ->
@@ -330,7 +487,7 @@ private fun SyncState.description(): String {
 
 @Composable private fun EmptyLibrary(
     opera: Boolean, roots: List<Root>, sync: String, busy: Boolean, activeTab: FocusRequester,
-    refresh: () -> Unit, home: () -> Unit, initial: Boolean
+    refresh: () -> Unit, initial: Boolean, returnLabel: String, onReturn: () -> Unit
 ) {
     val status = if (roots.isEmpty()) "在手机管理台选择夸克网盘里的视频目录" else {
         val bound = roots.joinToString("、", limit = 2, truncated = "…") { "/" + it.name }
@@ -347,7 +504,7 @@ private fun SyncState.description(): String {
         Row(Modifier.padding(top = 13.dp).focusProperties { up = activeTab },
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             if (roots.isNotEmpty()) Pill(if (busy) "正在同步…" else "立即刷新片单", icon = Symbol.Refresh, initial = initial, click = refresh)
-            Pill("返回主页", icon = Symbol.Left, initial = initial && roots.isEmpty(), click = home)
+            Pill(returnLabel, icon = Symbol.Left, initial = initial && roots.isEmpty(), click = onReturn)
         }
     }
 }
@@ -375,7 +532,16 @@ private fun SyncState.description(): String {
         horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         itemsIndexed(children, key = { _, it -> it.fid }) { i, file ->
             val title = if (file.folder) file.name else file.name.substringBeforeLast('.')
-            val meta = if (file.folder) index.summary(file.fid) else if (file.duration > 0) clock(file.duration) else "视频"
+            val meta = if (file.folder) index.summary(file.fid) else {
+                val watch = index.files[file.fid]?.watch(file)
+                val state = when {
+                    !file.isMeaningfullyWatched(watch) -> "未看"
+                    watch != null && watch.playCount >= 2 -> "看过 ${watch.playCount} 遍"
+                    watch?.ended == true -> "已看完 ✓"
+                    else -> "已看 ${watch?.progressLabel().orEmpty()}"
+                }
+                listOfNotNull(file.duration.takeIf { it > 0 }?.let(::clock), state).joinToString(" · ")
+            }
             val cover = remember(index, file) { index.cover(file) }
             TitledCard(title, { select(file) }, Modifier.fillMaxWidth().rowEdges(i, children.size, 3)
                 .focusProperties { if (i < 3) this.up = activeTab }, meta,

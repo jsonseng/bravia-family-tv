@@ -1,6 +1,7 @@
 # Gson wire names, persisted settings, encrypted cookie envelopes and exported backups
 # must survive an upgrade from the unminified build.
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keep,allowoptimization class com.braviafamily.tv.data.prefs.SortAdapter { *; }
 -keep,allowoptimization enum com.braviafamily.tv.data.prefs.OperaSort { *; }
 -keep,allowoptimization class com.braviafamily.tv.data.prefs.Root { *; }
 -keep,allowoptimization class com.braviafamily.tv.data.prefs.Settings { *; }

@@ -14,10 +14,30 @@ import java.security.MessageDigest
 private const val VALIDATE_TMDB = "/api/tmdb/validate"
 
 data class Backup(val version: Int, val settings: Settings, val history: List<Watch>, val overrides: List<Curation>) {
+    companion object {
+        // An explicit zero belongs to a new, possibly very short visit. Only infer missing v1 fields.
+        fun decode(input: JsonObject, gson: Gson): Backup {
+            val data = gson.fromJson(input, Backup::class.java)
+            val rows = input.getAsJsonArray("history")
+            return data.copy(history = data.history.mapIndexed { index, watch ->
+                val row = rows[index].asJsonObject
+                fun count(field: String, fallback: Int): Int {
+                    val value = row.get(field) ?: return fallback
+                    require(value.isJsonPrimitive && value.asJsonPrimitive.isNumber)
+                    return value.asBigDecimal.intValueExact()
+                }
+                val completed = count("completedCount", if (watch.ended) 1 else 0)
+                val plays = count("playCount", maxOf(completed, if (watch.ended || watch.position > 0) 1 else 0))
+                watch.copy(playCount = plays, completedCount = completed)
+            }).validate()
+        }
+    }
+
     fun validate(): Backup {
         require(version == 1)
         settings.checked()
-        require(history.all { it.fid.length in 1..128 && it.position >= 0 && it.duration >= 0 })
+        require(history.all { it.fid.length in 1..128 && it.position >= 0 && it.duration >= 0 &&
+            it.completedCount >= 0 && it.playCount >= it.completedCount })
         require(overrides.all { it.fid.length in 1..128 && it.title.length <= 120 })
         return this
     }
@@ -77,7 +97,7 @@ class ConsoleRoutes(private val actions: ConsoleActions, private val origin: Str
                 }
                 "/api/backup" -> actions.export()
                 "/api/restore" -> {
-                    actions.restore(gson.fromJson(input, Backup::class.java).validate())
+                    actions.restore(Backup.decode(input, gson))
                     true
                 }
                 else -> actions.extension(path, input) ?: return Reply(404, "{}")

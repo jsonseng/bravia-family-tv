@@ -82,6 +82,16 @@ fun Modifier.softShadow(radius: Dp, reach: Dp, intensity: () -> Float = { 1f }) 
     }
 }
 
+@Composable fun StatusBadge(text: String, tone: BadgeTone, modifier: Modifier = Modifier, leading: Boolean = true) {
+    val shape = RoundedCornerShape(6.dp)
+    Row(modifier.height(20.dp).background(tone.fill, shape).border(.75.dp, tone.edge, shape)
+        .padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (leading) tone.dot?.let { Dot(it, 5.dp) }
+        Label(text, type = Type.Badge, size = 11, color = tone.ink)
+    }
+}
+
 @Composable fun Progress(fraction: Float, modifier: Modifier = Modifier, height: Dp = 4.dp) {
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(Color.White.copy(.26f))) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(TextPrimary))
@@ -142,7 +152,7 @@ fun Modifier.rowEdges(index: Int, count: Int, columns: Int = count) = focusPrope
 @Composable fun TitledCard(
     title: String, click: () -> Unit, modifier: Modifier = Modifier, meta: String = "",
     initial: Boolean = false, portrait: Boolean = false, radius: Dp = if (portrait) 14.dp else 16.dp,
-    lift: Lift = Lift.Card,
+    lift: Lift = Lift.Card, imageHeight: Dp? = null,
     focus: () -> Unit = {}, content: @Composable BoxScope.() -> Unit
 ) {
     var active by remember { mutableStateOf(false) }
@@ -153,7 +163,8 @@ fun Modifier.rowEdges(index: Int, count: Int, columns: Int = count) = focusPrope
         caption.bringIntoView()
     }
     Column(modifier.bringIntoViewRequester(caption).zIndex(if (active) 10f else 0f)) {
-        TvOsCard(click, Modifier.fillMaxWidth().aspectRatio(if (portrait) 2f/3 else 16f/9),
+        val picture = if (imageHeight != null) Modifier.height(imageHeight) else Modifier.aspectRatio(if (portrait) 2f/3 else 16f/9)
+        TvOsCard(click, Modifier.fillMaxWidth().then(picture),
             initial, lift, radius,
             { active = it; if (it) focus() }, content)
         Column(Modifier.fillMaxWidth().padding(top = 8.dp).graphicsLayer { translationY = 3.dp.toPx() * move }) {
@@ -189,11 +200,12 @@ fun Modifier.rowEdges(index: Int, count: Int, columns: Int = count) = focusPrope
 
 @Composable fun Pill(
     text: String, modifier: Modifier = Modifier, icon: Symbol? = null, initial: Boolean = false,
-    selected: Boolean = false, segment: Boolean = false, compact: Boolean = false, click: () -> Unit
+    selected: Boolean = false, segment: Boolean = false, compact: Boolean = false, dot: Color? = null, click: () -> Unit
 ) {
     Control(click, modifier, initial, selected, segment = segment) { ink, active ->
         Row(Modifier.padding(horizontal = if (segment) 14.dp else 18.dp, vertical = if (compact) 0.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (dot != null) Dot(dot, 5.dp)
             if (icon != null) Glyph(icon, 17.dp, tint = ink)
             Label(text, size = if (compact) 14 else 16, color = ink, weight = when {
                 active -> FontWeight.Bold

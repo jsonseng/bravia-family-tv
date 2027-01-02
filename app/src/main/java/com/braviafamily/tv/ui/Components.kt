@@ -195,6 +195,13 @@ fun clock(ms: Long): String {
 
 fun Watch.percent() = if (ended) 100 else if (duration > 0) (position * 100 / duration).coerceIn(0,100).toInt() else 0
 
+internal fun Watch.progressLabel(): String {
+    val percent = percent()
+    return if (percent == 0) clock(position) else "$percent%"
+}
+
+internal fun Watch.resumeLabel() = "上次看到 ${progressLabel()}"
+
 fun episodeLabel(file: Entry) = MediaFilenameParser.parse(file.name).episode.ifBlank {
     listOf("上集","中集","下集").firstOrNull { it in file.name } ?: OperaTitleCleaner.title(file.name)
 }
